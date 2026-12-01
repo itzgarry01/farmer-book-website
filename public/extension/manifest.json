@@ -1,7 +1,7 @@
 {
     "manifest_version": 3,
     "name": "Farmer Card",
-    "version": "5.3.4",
+    "version": "5.3.6",
     "description": "Generate official 300 DPI Farmer ID card PDFs from AgriStack registry portals. Supports all 37 Indian States & Union Territories.",
     "permissions": [
         "activeTab",

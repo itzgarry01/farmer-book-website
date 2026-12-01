@@ -1,5 +1,5 @@
 /**
- * AgriStack Card Generator Helper - Extension Popup Script (Version 5.3.4)
+ * AgriStack Card Generator Helper - Extension Popup Script (Version 5.3.6)
  * - Two distinct modes: CSC VLE (Registration Form) & Self Farmer (View Farmer Details)
  * - Multi-State (36 States/UTs) auto-detection and selector
  * - Always captures live active webpage data for fresh card generation
@@ -14,7 +14,7 @@
         "https://agristack-extension-qaau.onrender.com"                                 // Failover 2: Render Secondary
     ]);
     const DEFAULT_SERVER_URL = BACKEND_SERVERS[0];
-    const CURRENT_VERSION = "5.3.4";
+    const CURRENT_VERSION = "5.3.6";
     let stickyPreferredServer = DEFAULT_SERVER_URL;
 
     function fetchWithFailover(endpoint, options, preferredServer) {
