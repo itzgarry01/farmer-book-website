@@ -1,5 +1,5 @@
 /**
- * AgriStack Card Generator Helper - Extension Popup Script (Version 5.3.6)
+ * AgriStack Card Generator Helper - Extension Popup Script (Version 5.3.7)
  * - Two distinct modes: CSC VLE (Registration Form) & Self Farmer (View Farmer Details)
  * - Multi-State (36 States/UTs) auto-detection and selector
  * - Always captures live active webpage data for fresh card generation
@@ -14,7 +14,7 @@
         "https://agristack-extension-qaau.onrender.com"                                 // Failover 2: Render Secondary
     ]);
     const DEFAULT_SERVER_URL = BACKEND_SERVERS[0];
-    const CURRENT_VERSION = "5.3.6";
+    const CURRENT_VERSION = "5.3.7";
     let stickyPreferredServer = DEFAULT_SERVER_URL;
 
     function fetchWithFailover(endpoint, options, preferredServer) {
@@ -257,23 +257,11 @@
         function pageDOMScraper() {
             var detectedMode = null;
             var photoB64 = "";
-            try {
-                var bodyText = (document.body && (document.body.innerText || document.body.textContent)) || "";
-                var pageTitle = document.title || "";
-                var fullText = bodyText + " " + pageTitle;
+            var photoUrl = "";
 
-                if (fullText.indexOf("View Farmer Details") !== -1 ||
-                    fullText.indexOf("Enrollment details") !== -1 ||
-                    fullText.indexOf("Farmer Profile") !== -1 ||
-                    fullText.indexOf("Farmer Registry") !== -1 ||
-                    fullText.indexOf("ज़मीन") !== -1) {
-                    detectedMode = "registry";
-                } else if (fullText.indexOf("Registration Form") !== -1 || fullText.indexOf("CSC") !== -1) {
-                    detectedMode = "csc";
-                }
-
-                // Preserve form input values into DOM attributes for backend parsing
-                var inputs = document.querySelectorAll("input, select, textarea");
+            function syncControlsInDoc(doc) {
+                if (!doc) return;
+                var inputs = doc.querySelectorAll("input, select, textarea");
                 for (var i = 0; i < inputs.length; i++) {
                     var el = inputs[i];
                     if (el.tagName === "INPUT") {
@@ -293,32 +281,107 @@
                         }
                     }
                 }
-
-                // Target ONLY the single real farmer portrait (never generic page icons/logos)
-                var pImg = document.querySelector("img.farmer_photo_img, img.photo, img#photo, div.farmer_photo img, div.farmerPhoto img, div[class*='Photograph'] img, div[class*='photo'] img, img[alt*='photo' i], img[src*='photo' i], img[src*='Photo' i]");
-                if (!pImg) {
-                    var candImgs = document.querySelectorAll("div[class*='details'] img, div[class*='profile'] img, table img");
-                    for (var c = 0; c < candImgs.length; c++) {
-                        var ci = candImgs[c];
-                        if (ci.naturalWidth >= 50 && ci.naturalHeight >= 50 && ci.naturalWidth <= 500 && ci.naturalHeight <= 600) {
-                            pImg = ci;
-                            break;
-                        }
+                var matSels = doc.querySelectorAll("mat-select, [role='combobox']");
+                for (var m = 0; m < matSels.length; m++) {
+                    var ms = matSels[m];
+                    var valEl = ms.querySelector(".mat-mdc-select-value-text, .mat-select-value-text, .mat-select-value");
+                    var txt = valEl ? (valEl.innerText || valEl.textContent || "").trim() : "";
+                    if (txt) ms.setAttribute("data-selected-text", txt);
+                }
+                var matRadios = doc.querySelectorAll("mat-radio-button, [role='radio']");
+                for (var r = 0; r < matRadios.length; r++) {
+                    var mr = matRadios[r];
+                    var inp = mr.querySelector("input[type='radio']");
+                    if ((inp && inp.checked) || mr.classList.contains("mat-mdc-radio-checked") || mr.classList.contains("mat-radio-checked") || mr.getAttribute("aria-checked") === "true") {
+                        mr.setAttribute("aria-checked", "true");
                     }
                 }
+            }
 
-                if (pImg && pImg.naturalWidth > 30 && pImg.naturalHeight > 30) {
+            function findPhotoInDoc(doc) {
+                if (!doc) return null;
+                var img = doc.querySelector("img.farmer_photo_img, img.photo, img#photo, img.farmer-photo, div.farmer-photo-block img, div.farmer_photo img, div.farmerPhoto img, div[class*='Photograph'] img, div[class*='photo'] img, img[alt*='photo' i], img[src*='photo' i]");
+                if (img && (img.naturalWidth > 30 || (img.src && img.src.indexOf("data:image") === 0))) {
+                    return img;
+                }
+                var allImgs = doc.querySelectorAll("img");
+                for (var c = 0; c < allImgs.length; c++) {
+                    var ci = allImgs[c];
+                    var w = ci.naturalWidth || ci.width || 0;
+                    var h = ci.naturalHeight || ci.height || 0;
+                    if (w < 45 || h < 55 || w > 500 || h > 650) continue;
+                    var meta = ((ci.alt || "") + " " + (ci.className || "") + " " + (ci.id || "") + " " + (ci.src || "").slice(0, 120)).toLowerCase();
+                    if (meta.indexOf("logo") !== -1 || meta.indexOf("emblem") !== -1 || meta.indexOf("ashoka") !== -1 || meta.indexOf("agristack") !== -1 || meta.indexOf("icon") !== -1 || meta.indexOf("qr") !== -1 || meta.indexOf("banner") !== -1 || meta.indexOf("svg+xml") !== -1) {
+                        continue;
+                    }
+                    if (h >= w * 0.85) {
+                        return ci;
+                    }
+                }
+                return null;
+            }
+
+            try {
+                var bodyText = (document.body && (document.body.innerText || document.body.textContent)) || "";
+                var pageTitle = document.title || "";
+                var fullText = bodyText + " " + pageTitle;
+
+                if (fullText.indexOf("View Farmer Details") !== -1 ||
+                    fullText.indexOf("Enrollment details") !== -1 ||
+                    fullText.indexOf("Farmer Profile") !== -1 ||
+                    fullText.indexOf("Farmer Registry") !== -1 ||
+                    fullText.indexOf("ज़मीन") !== -1) {
+                    detectedMode = "registry";
+                } else if (fullText.indexOf("Registration Form") !== -1 || fullText.indexOf("CSC") !== -1) {
+                    detectedMode = "csc";
+                }
+
+                syncControlsInDoc(document);
+
+                var pImg = findPhotoInDoc(document);
+                var iframeExtraHtml = "";
+                var iframes = document.querySelectorAll("iframe");
+                for (var f = 0; f < iframes.length; f++) {
                     try {
-                        var canvas = document.createElement("canvas");
-                        var maxDim = 320;
-                        var scale = Math.min(1, maxDim / Math.max(pImg.naturalWidth, pImg.naturalHeight));
-                        canvas.width = Math.round(pImg.naturalWidth * scale);
-                        canvas.height = Math.round(pImg.naturalHeight * scale);
-                        var ctx = canvas.getContext("2d");
-                        ctx.drawImage(pImg, 0, 0, canvas.width, canvas.height);
-                        photoB64 = canvas.toDataURL("image/jpeg", 0.85);
-                        pImg.setAttribute("src", photoB64);
+                        var idoc = iframes[f].contentDocument || (iframes[f].contentWindow && iframes[f].contentWindow.document);
+                        if (idoc && idoc.body) {
+                            syncControlsInDoc(idoc);
+                            if (!pImg) pImg = findPhotoInDoc(idoc);
+                            var iclone = idoc.body.cloneNode(true);
+                            var irem = iclone.querySelectorAll("script, style, svg, noscript");
+                            for (var k = 0; k < irem.length; k++) {
+                                irem[k].parentNode && irem[k].parentNode.removeChild(irem[k]);
+                            }
+                            iframeExtraHtml += "<div class='scraped-iframe'>" + iclone.innerHTML + "</div>";
+                        }
                     } catch (_) {}
+                }
+
+                if (pImg) {
+                    var rawSrc = (pImg.getAttribute("src") || pImg.src || "").trim();
+                    if (rawSrc.indexOf("data:image/") === 0 && rawSrc.indexOf("svg+xml") === -1) {
+                        photoB64 = rawSrc;
+                    }
+                    try {
+                        if (pImg.naturalWidth > 30 && pImg.naturalHeight > 30) {
+                            var canvas = document.createElement("canvas");
+                            var maxDim = 320;
+                            var scale = Math.min(1, maxDim / Math.max(pImg.naturalWidth, pImg.naturalHeight));
+                            canvas.width = Math.round(pImg.naturalWidth * scale);
+                            canvas.height = Math.round(pImg.naturalHeight * scale);
+                            var ctx = canvas.getContext("2d");
+                            ctx.drawImage(pImg, 0, 0, canvas.width, canvas.height);
+                            var dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+                            if (dataUrl && dataUrl.indexOf("data:image") === 0) {
+                                photoB64 = dataUrl;
+                                pImg.setAttribute("src", photoB64);
+                            }
+                        }
+                    } catch (_) {
+                        if (rawSrc.indexOf("http://") === 0 || rawSrc.indexOf("https://") === 0) {
+                            photoUrl = rawSrc;
+                        }
+                    }
                 }
             } catch (_) {}
 
@@ -331,7 +394,7 @@
                     for (var r = 0; r < removeEls.length; r++) {
                         removeEls[r].parentNode && removeEls[r].parentNode.removeChild(removeEls[r]);
                     }
-                    cleanHtml = "<html><head><title>" + (document.title || "") + "</title></head><body>" + clone.innerHTML + "</body></html>";
+                    cleanHtml = "<html><head><title>" + (document.title || "") + "</title></head><body>" + clone.innerHTML + (iframeExtraHtml || "") + "</body></html>";
                 } else if (document.documentElement) {
                     cleanHtml = document.documentElement.outerHTML;
                 }
@@ -342,31 +405,47 @@
             return {
                 html: cleanHtml,
                 detectedMode: detectedMode,
-                photo_b64: photoB64
+                photo_b64: photoB64,
+                photo_url: photoUrl
             };
         }
 
         function simpleScraper() {
             try {
-                var pImg = document.querySelector("img.farmer_photo_img, img.photo, img#photo, div.farmer_photo img, div.farmerPhoto img, div[class*='Photograph'] img, div[class*='photo'] img, img[alt*='photo' i]");
+                var pImg = document.querySelector("img.farmer_photo_img, img.photo, img#photo, img.farmer-photo, div.farmer_photo img, div.farmerPhoto img, div[class*='Photograph'] img, div[class*='photo'] img, img[alt*='photo' i]");
                 var photoB64 = "";
-                if (pImg && pImg.naturalWidth > 30 && pImg.naturalHeight > 30) {
+                var photoUrl = "";
+                if (pImg) {
+                    var rawSrc = (pImg.getAttribute("src") || pImg.src || "").trim();
+                    if (rawSrc.indexOf("data:image/") === 0 && rawSrc.indexOf("svg+xml") === -1) {
+                        photoB64 = rawSrc;
+                    }
                     try {
-                        var canvas = document.createElement("canvas");
-                        canvas.width = Math.min(320, pImg.naturalWidth);
-                        canvas.height = Math.round(pImg.naturalHeight * (canvas.width / pImg.naturalWidth));
-                        var ctx = canvas.getContext("2d");
-                        ctx.drawImage(pImg, 0, 0, canvas.width, canvas.height);
-                        photoB64 = canvas.toDataURL("image/jpeg", 0.85);
-                        pImg.setAttribute("src", photoB64);
-                    } catch (_) {}
+                        if (pImg.naturalWidth > 30 && pImg.naturalHeight > 30) {
+                            var canvas = document.createElement("canvas");
+                            canvas.width = Math.min(320, pImg.naturalWidth);
+                            canvas.height = Math.round(pImg.naturalHeight * (canvas.width / pImg.naturalWidth));
+                            var ctx = canvas.getContext("2d");
+                            ctx.drawImage(pImg, 0, 0, canvas.width, canvas.height);
+                            var dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+                            if (dataUrl && dataUrl.indexOf("data:image") === 0) {
+                                photoB64 = dataUrl;
+                                pImg.setAttribute("src", photoB64);
+                            }
+                        }
+                    } catch (_) {
+                        if (rawSrc.indexOf("http://") === 0 || rawSrc.indexOf("https://") === 0) {
+                            photoUrl = rawSrc;
+                        }
+                    }
                 }
                 return {
                     html: document.body ? document.body.innerHTML : (document.documentElement ? document.documentElement.outerHTML : ""),
-                    photo_b64: photoB64
+                    photo_b64: photoB64,
+                    photo_url: photoUrl
                 };
             } catch (_) {
-                return { html: "", photo_b64: "" };
+                return { html: "", photo_b64: "", photo_url: "" };
             }
         }
 
@@ -431,7 +510,8 @@
                                     return resolve({
                                         tabId: activeTab.id,
                                         html: fbResults[0].result.html,
-                                        photo_b64: fbResults[0].result.photo_b64 || ""
+                                        photo_b64: fbResults[0].result.photo_b64 || "",
+                                        photo_url: fbResults[0].result.photo_url || ""
                                     });
                                 }
                                 if (errMsg.indexOf("Extension context invalidated") !== -1 || errMsg.indexOf("Cannot access") !== -1) {
@@ -450,7 +530,8 @@
                         resolve({
                             tabId: activeTab.id,
                             html: res.html,
-                            photo_b64: res.photo_b64 || ""
+                            photo_b64: res.photo_b64 || "",
+                            photo_url: res.photo_url || ""
                         });
                     });
                 });
@@ -611,7 +692,8 @@
                             state_code: selectedState,
                             version: CURRENT_VERSION,
                             structured_data: {
-                                photo_b64: pageData.photo_b64 || ""
+                                photo_b64: pageData.photo_b64 || "",
+                                photo_url: pageData.photo_url || ""
                             }
                         };
 
