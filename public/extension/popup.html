@@ -193,7 +193,7 @@
         <div class="header-title">
             <h3>🌾 AgriStack Helper</h3>
         </div>
-        <span class="badge">v5.3.5 Live</span>
+        <span class="badge">v5.3.8 Live</span>
     </div>
 
     <div id="recoveryCard" style="display:none; background:#F0FDF4; border:1px solid #BBF7D0; border-radius:8px; padding:10px; margin-bottom:12px;">
@@ -281,6 +281,23 @@
     <button id="payBtn" class="btn-pay">
         <span>🔒</span> Pay ₹20 & Generate Card
     </button>
+
+    <div id="validationPanel" style="display:none; margin-top:10px; padding:11px; border-radius:8px; border:1px solid #F59E0B; background:#FFFBEB; font-size:11px; line-height:1.45; color:#1E293B;">
+        <div id="valTitle" style="font-weight:700; font-size:12px; color:#B45309; margin-bottom:6px;">⚠️ Incomplete Card Data</div>
+        <div id="valPreview" style="background:#FFFFFF; border:1px solid #E2E8F0; border-radius:6px; padding:7px 8px; margin-bottom:7px; font-size:10.5px;"></div>
+        <ul id="valList" style="margin:0 0 7px 16px; padding:0; color:#991B1B; font-weight:600;"></ul>
+        <div id="valTip" style="font-size:10px; color:#475569; margin-bottom:8px;">
+            💡 Tip: Open <b>View Farmer Details</b> (instead of Edit Form) and scroll down so Photo &amp; Land Records load.
+        </div>
+        <div style="display:flex; flex-direction:column; gap:6px;">
+            <button id="valRetryBtn" type="button" class="btn-pay" style="background:#1F8547; padding:8px 10px; font-size:11.5px;">
+                🔄 Fix Page &amp; Re-Check
+            </button>
+            <button id="valProceedBtn" type="button" style="display:none; width:100%; background:#FFFFFF; color:#B45309; border:1px solid #D97706; border-radius:8px; padding:7px 10px; font-size:11px; font-weight:700; cursor:pointer;">
+                Proceed Anyway (Missing Photo/Land) →
+            </button>
+        </div>
+    </div>
 
     <div id="downloadContainer" style="display:none; margin-top:8px;">
         <button id="downloadBtn" class="btn-pay" style="background:#166536;">

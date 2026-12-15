@@ -1,8 +1,8 @@
 /**
- * AgriStack Card Generator Helper - Extension Popup Script (Version 5.3.7)
+ * AgriStack Card Generator Helper - Extension Popup Script (Version 5.3.8)
  * - Two distinct modes: CSC VLE (Registration Form) & Self Farmer (View Farmer Details)
  * - Multi-State (36 States/UTs) auto-detection and selector
- * - Always captures live active webpage data for fresh card generation
+ * - Pre-payment card validation popup prevents broken/empty cards before payment
  */
 (function () {
     "use strict";
@@ -14,7 +14,7 @@
         "https://agristack-extension-qaau.onrender.com"                                 // Failover 2: Render Secondary
     ]);
     const DEFAULT_SERVER_URL = BACKEND_SERVERS[0];
-    const CURRENT_VERSION = "5.3.7";
+    const CURRENT_VERSION = "5.3.8";
     let stickyPreferredServer = DEFAULT_SERVER_URL;
 
     function fetchWithFailover(endpoint, options, preferredServer) {
@@ -206,11 +206,18 @@
             if (idMatch && idMatch[1] && KNOWN_STATE_CODES.has(idMatch[1].toUpperCase())) {
                 return idMatch[1].toUpperCase();
             }
+            const low = html.toLowerCase();
+            if (low.includes("tamil nadu") || low.includes("tnfr.agristack") || /[\u0B80-\u0BFF]/.test(html)) return "TN";
+            if (low.includes("punjab") || low.includes("pbfr.agristack") || /[\u0A00-\u0A7F]/.test(html)) return "PB";
             for (const key of Object.keys(STATE_DOMAIN_MAP)) {
-                if (key.length > 3 && html.toLowerCase().includes(key)) {
+                if (key.length > 3 && low.includes(key)) {
                     return STATE_DOMAIN_MAP[key];
                 }
             }
+            const pinMatch = html.match(/\b(6[0-4]\d{4})\b/);
+            if (pinMatch) return "TN";
+            const pinPb = html.match(/\b(1[4-6]\d{4})\b/);
+            if (pinPb) return "PB";
             return null;
         }
 
@@ -280,6 +287,13 @@
                             el.setAttribute("data-selected-text", el.options[el.selectedIndex].text.trim());
                         }
                     }
+                }
+                var ngSels = doc.querySelectorAll("ng-select");
+                for (var n = 0; n < ngSels.length; n++) {
+                    var ngs = ngSels[n];
+                    var ngVal = ngs.querySelector(".ng-value-label");
+                    var ngTxt = ngVal ? (ngVal.innerText || ngVal.textContent || "").trim() : "";
+                    if (ngTxt) ngs.setAttribute("data-selected-text", ngTxt);
                 }
                 var matSels = doc.querySelectorAll("mat-select, [role='combobox']");
                 for (var m = 0; m < matSels.length; m++) {
@@ -492,8 +506,13 @@
                     if (!activeTab || !activeTab.id) {
                         return reject(new Error("No active browser tab found."));
                     }
-                    if (activeTab.url && (activeTab.url.startsWith("chrome://") || activeTab.url.startsWith("chrome-extension://") || activeTab.url.startsWith("edge://") || activeTab.url.startsWith("about:"))) {
+                    const tabUrl = activeTab.url || "";
+                    if (tabUrl.startsWith("chrome://") || tabUrl.startsWith("chrome-extension://") || tabUrl.startsWith("edge://") || tabUrl.startsWith("about:")) {
                         return reject(new Error("Please switch to the AgriStack farmer webpage tab first."));
+                    }
+                    const lowUrl = tabUrl.toLowerCase();
+                    if (lowUrl.includes("chromewebstore.google.com") || lowUrl.includes("chrome.google.com/webstore") || lowUrl.includes("microsoftedge.microsoft.com/addons") || lowUrl.includes("addons.mozilla.org") || lowUrl.includes("farmerhelpertool.shop")) {
+                        return reject(new Error("You are not on the AgriStack portal. Please open the farmer details page on agristack.gov.in first."));
                     }
 
                     chrome.scripting.executeScript({
@@ -509,6 +528,7 @@
                                 if (fbResults && fbResults[0] && fbResults[0].result && fbResults[0].result.html) {
                                     return resolve({
                                         tabId: activeTab.id,
+                                        page_url: tabUrl,
                                         html: fbResults[0].result.html,
                                         photo_b64: fbResults[0].result.photo_b64 || "",
                                         photo_url: fbResults[0].result.photo_url || ""
@@ -529,6 +549,7 @@
 
                         resolve({
                             tabId: activeTab.id,
+                            page_url: tabUrl,
                             html: res.html,
                             photo_b64: res.photo_b64 || "",
                             photo_url: res.photo_url || ""
@@ -671,25 +692,222 @@
             });
         }
 
-        // Initiate Instant Card Generation on the OPEN tab
+        const validationPanel = document.getElementById("validationPanel");
+        const valTitle = document.getElementById("valTitle");
+        const valPreview = document.getElementById("valPreview");
+        const valList = document.getElementById("valList");
+        const valRetryBtn = document.getElementById("valRetryBtn");
+        const valProceedBtn = document.getElementById("valProceedBtn");
+        let pendingPayload = null;
+
+        function hideValidationPanel() {
+            if (validationPanel) validationPanel.style.display = "none";
+            pendingPayload = null;
+        }
+
+        function showValidationPanel(valRes, payload) {
+            if (!validationPanel) return;
+            pendingPayload = payload;
+            const isBlocked = valRes.status === "blocked";
+            validationPanel.style.display = "block";
+            validationPanel.style.borderColor = isBlocked ? "#DC2626" : "#F59E0B";
+            validationPanel.style.background = isBlocked ? "#FEF2F2" : "#FFFBEB";
+
+            if (valTitle) {
+                valTitle.style.color = isBlocked ? "#991B1B" : "#B45309";
+                valTitle.textContent = isBlocked
+                    ? "❌ Missing Required Card Details (Payment Stopped)"
+                    : "⚠️ Some Details Missing in Your Card";
+            }
+
+            const prev = valRes.preview || {};
+            if (valPreview) {
+                const photoBadge = prev.has_photo ? "✅ Found" : "❌ Missing";
+                const landBadge = (prev.land_count || 0) > 0 ? ("✅ " + prev.land_count + " rows") : "⚠️ 0 rows";
+                valPreview.innerHTML = "";
+                const lines = [
+                    "Name: " + (prev.name || "Missing") + " | ID: " + (prev.farmer_id || "Missing"),
+                    "DOB: " + (prev.dob || "Missing") + " | State: " + (prev.state_code || ""),
+                    "Photo: " + photoBadge + " | Land Records: " + landBadge
+                ];
+                lines.forEach(function (ln) {
+                    const div = document.createElement("div");
+                    div.textContent = ln;
+                    valPreview.appendChild(div);
+                });
+            }
+
+            if (valList) {
+                valList.innerHTML = "";
+                const items = (valRes.missing_critical || []).concat(valRes.missing_warnings || []);
+                items.forEach(function (msg) {
+                    const li = document.createElement("li");
+                    li.textContent = msg;
+                    valList.appendChild(li);
+                });
+            }
+
+            if (valProceedBtn) {
+                valProceedBtn.style.display = (!isBlocked && valRes.can_override) ? "block" : "none";
+            }
+            setStatus(isBlocked ? "⚠️ Fix the missing items above before paying." : "⚠️ Review missing items before payment.", "error");
+        }
+
+        if (valRetryBtn) {
+            valRetryBtn.addEventListener("click", function () {
+                hideValidationPanel();
+                if (payBtn) payBtn.disabled = false;
+                setStatus("🟢 Ready to re-check! Click Pay & Generate Card again.", "success");
+            });
+        }
+
+        function proceedToCreateSession(payload, selectedState) {
+            setStatus("Generating Official Farmer Card PDF...", "normal");
+            if (payBtn) payBtn.disabled = true;
+            hideValidationPanel();
+
+            return fetchWithFailover("/create_payment_session", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+            }).then(function (res) {
+                if (!res.ok) {
+                    return res.json().catch(function () { return {}; }).then(function (err) {
+                        throw new Error(err.error || ("Server error (" + res.status + ")"));
+                    });
+                }
+                return res.json().then(function (sessionData) {
+                    return { sessionData: sessionData, usedServer: res._usedServerUrl || DEFAULT_SERVER_URL };
+                });
+            }).then(function (result) {
+                if (payBtn) payBtn.disabled = false;
+                const sessionData = result.sessionData;
+                const usedServer = result.usedServer.replace(/\/+$/, "");
+                activeSessionId = sessionData.session_id || null;
+                activeServerUrl = usedServer;
+
+                if (sessionData.session_id) {
+                    saveSessionLocally(sessionData, usedServer);
+                }
+
+                // 1. Free Card Generation Flow (₹0)
+                if (sessionData.is_free || sessionData.fee_inr === 0) {
+                    setStatus("🎉 Card generated successfully! Starting download...", "success");
+                    showPaidDownload(activeSessionId, usedServer);
+                    const downloadUrl = usedServer + (sessionData.download_url || ("/download_card_file?session_id=" + encodeURIComponent(activeSessionId)));
+                    if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.create) {
+                        chrome.tabs.create({ url: downloadUrl });
+                    } else {
+                        window.open(downloadUrl, "_blank");
+                    }
+                    return;
+                }
+
+                // 2. Paid Card Generation Flow
+                let checkoutUrl = sessionData.checkout_url.startsWith("http")
+                    ? sessionData.checkout_url
+                    : (usedServer + sessionData.checkout_url);
+
+                const effectiveState = sessionData.state_code || selectedState;
+                if (effectiveState && !checkoutUrl.includes("state_code=")) {
+                    checkoutUrl += (checkoutUrl.includes("?") ? "&" : "?") + "state_code=" + encodeURIComponent(effectiveState);
+                }
+
+                let checkoutWinId = null;
+                if (typeof chrome !== "undefined" && chrome.windows && chrome.windows.create) {
+                    chrome.windows.create({
+                        url: checkoutUrl,
+                        type: "popup",
+                        width: 480,
+                        height: 720,
+                        focused: true
+                    }, function (createdWin) {
+                        if (createdWin && createdWin.id) {
+                            checkoutWinId = createdWin.id;
+                        }
+                        if (chrome.runtime.lastError || !createdWin) {
+                            if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.create) {
+                                chrome.tabs.create({ url: checkoutUrl });
+                            } else {
+                                window.open(checkoutUrl, "_blank");
+                            }
+                        }
+                    });
+                } else if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.create) {
+                    chrome.tabs.create({ url: checkoutUrl });
+                } else {
+                    window.open(checkoutUrl, "_blank");
+                }
+
+                setStatus("✅ Payment window opened! Complete payment to download.", "success");
+
+                if (sessionData.session_id) {
+                    let isCompleted = false;
+                    const pollTimer = setInterval(function () {
+                        fetchWithFailover("/order_status?session_id=" + encodeURIComponent(sessionData.session_id), {}, usedServer)
+                            .then(function (r) { return r.json(); })
+                            .then(function (statusData) {
+                                if (statusData && statusData.status === "paid" && !isCompleted) {
+                                    isCompleted = true;
+                                    clearInterval(pollTimer);
+                                    setStatus("🎉 Payment Complete! Downloading Official Farmer Card PDF...", "success");
+                                    showPaidDownload(sessionData.session_id, usedServer);
+
+                                    const dlUrl = usedServer + "/download_card_file?session_id=" + encodeURIComponent(sessionData.session_id);
+                                    if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.create) {
+                                        chrome.tabs.create({ url: dlUrl });
+                                    } else {
+                                        window.open(dlUrl, "_blank");
+                                    }
+
+                                    if (checkoutWinId && typeof chrome !== "undefined" && chrome.windows && chrome.windows.remove) {
+                                        setTimeout(function () {
+                                            try { chrome.windows.remove(checkoutWinId); } catch (_) {}
+                                        }, 2500);
+                                    }
+                                }
+                            })
+                            .catch(function () {});
+                    }, 2000);
+
+                    setTimeout(function () {
+                        clearInterval(pollTimer);
+                    }, 600000);
+                }
+            });
+        }
+
+        if (valProceedBtn) {
+            valProceedBtn.addEventListener("click", function () {
+                if (!pendingPayload) return;
+                const payloadToSend = pendingPayload;
+                const selectedState = stateSelect ? stateSelect.value : "PB";
+                proceedToCreateSession(payloadToSend, selectedState).catch(function (err) {
+                    setStatus("❌ " + err.message, "error");
+                    if (payBtn) payBtn.disabled = false;
+                });
+            });
+        }
+
+        // Initiate Instant Card Generation on the OPEN tab (Validate BEFORE payment!)
         if (payBtn) {
             payBtn.addEventListener("click", function () {
                 const aadhaarValue = aadhaarInput ? aadhaarInput.value.trim() : "";
                 const selectedState = stateSelect ? stateSelect.value : "PB";
                 const selectedPortalMode = portalModeSelect ? portalModeSelect.value : "csc";
 
-                setStatus("Reading farmer details from current webpage...", "normal");
+                hideValidationPanel();
+                setStatus("Checking farmer details before payment...", "normal");
                 payBtn.disabled = true;
 
                 getActiveTabHtml()
                     .then(function (pageData) {
-                        setStatus("Generating Official Farmer Card PDF...", "normal");
-
                         const payload = {
                             html: pageData.html,
                             portal_mode: selectedPortalMode,
                             aadhaar: aadhaarValue,
                             state_code: selectedState,
+                            page_url: pageData.page_url || "",
                             version: CURRENT_VERSION,
                             structured_data: {
                                 photo_b64: pageData.photo_b64 || "",
@@ -697,116 +915,23 @@
                             }
                         };
 
-                        return fetchWithFailover("/create_payment_session", {
+                        return fetchWithFailover("/validate_card", {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify(payload)
-                        }).then(function (res) {
-                            if (!res.ok) {
-                                return res.json().catch(function () { return {}; }).then(function (err) {
-                                    throw new Error(err.error || ("Server error (" + res.status + ")"));
-                                });
+                        }).then(function (vRes) {
+                            if (vRes.status === 404) {
+                                // Backward-compatibility if hitting an un-updated node
+                                return proceedToCreateSession(payload, selectedState);
                             }
-                            return res.json().then(function (sessionData) {
-                                return { sessionData: sessionData, usedServer: res._usedServerUrl || DEFAULT_SERVER_URL };
-                            });
-                        }).then(function (result) {
-                            payBtn.disabled = false;
-                            const sessionData = result.sessionData;
-                            const usedServer = result.usedServer.replace(/\/+$/, "");
-                            activeSessionId = sessionData.session_id || null;
-                            activeServerUrl = usedServer;
-
-                            if (sessionData.session_id) {
-                                saveSessionLocally(sessionData, usedServer);
-                            }
-
-                            // 1. Free Card Generation Flow (₹0)
-                            if (sessionData.is_free || sessionData.fee_inr === 0) {
-                                setStatus("🎉 Card generated successfully! Starting download...", "success");
-                                showPaidDownload(activeSessionId, usedServer);
-                                const downloadUrl = usedServer + (sessionData.download_url || ("/download_card_file?session_id=" + encodeURIComponent(activeSessionId)));
-                                if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.create) {
-                                    chrome.tabs.create({ url: downloadUrl });
-                                } else {
-                                    window.open(downloadUrl, "_blank");
+                            return vRes.json().then(function (valData) {
+                                if (valData && valData.status === "ok") {
+                                    // Everything complete -> automatically proceed to payment!
+                                    return proceedToCreateSession(payload, selectedState);
                                 }
-                                return;
-                            }
-
-                            // 2. Paid Card Generation Flow
-                            let checkoutUrl = sessionData.checkout_url.startsWith("http")
-                                ? sessionData.checkout_url
-                                : (usedServer + sessionData.checkout_url);
-
-                            if (selectedState && !checkoutUrl.includes("state_code=")) {
-                                checkoutUrl += (checkoutUrl.includes("?") ? "&" : "?") + "state_code=" + encodeURIComponent(selectedState);
-                            }
-
-                            // Prioritize chrome.windows.create to guarantee popup blockers do NOT suppress the payment window
-                            let checkoutWinId = null;
-                            if (typeof chrome !== "undefined" && chrome.windows && chrome.windows.create) {
-                                chrome.windows.create({
-                                    url: checkoutUrl,
-                                    type: "popup",
-                                    width: 480,
-                                    height: 720,
-                                    focused: true
-                                }, function (createdWin) {
-                                    if (createdWin && createdWin.id) {
-                                        checkoutWinId = createdWin.id;
-                                    }
-                                    if (chrome.runtime.lastError || !createdWin) {
-                                        if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.create) {
-                                            chrome.tabs.create({ url: checkoutUrl });
-                                        } else {
-                                            window.open(checkoutUrl, "_blank");
-                                        }
-                                    }
-                                });
-                            } else if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.create) {
-                                chrome.tabs.create({ url: checkoutUrl });
-                            } else {
-                                window.open(checkoutUrl, "_blank");
-                            }
-
-                            setStatus("✅ Payment window opened! Complete payment to download.", "success");
-
-                            if (sessionData.session_id) {
-                                let isCompleted = false;
-                                const pollTimer = setInterval(function () {
-                                    fetchWithFailover("/order_status?session_id=" + encodeURIComponent(sessionData.session_id), {}, usedServer)
-                                        .then(function (r) { return r.json(); })
-                                        .then(function (statusData) {
-                                            if (statusData && statusData.status === "paid" && !isCompleted) {
-                                                isCompleted = true;
-                                                clearInterval(pollTimer);
-                                                setStatus("🎉 Payment Complete! Downloading Official Farmer Card PDF...", "success");
-                                                showPaidDownload(sessionData.session_id, usedServer);
-
-                                                // Automatic once-download failsafe from extension
-                                                const dlUrl = usedServer + "/download_card_file?session_id=" + encodeURIComponent(sessionData.session_id);
-                                                if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.create) {
-                                                    chrome.tabs.create({ url: dlUrl });
-                                                } else {
-                                                    window.open(dlUrl, "_blank");
-                                                }
-
-                                                // Auto-close the checkout popup window
-                                                if (checkoutWinId && typeof chrome !== "undefined" && chrome.windows && chrome.windows.remove) {
-                                                    setTimeout(function () {
-                                                        try { chrome.windows.remove(checkoutWinId); } catch (_) {}
-                                                    }, 2500);
-                                                }
-                                            }
-                                        })
-                                        .catch(function () {});
-                                }, 2000);
-
-                                setTimeout(function () {
-                                    clearInterval(pollTimer);
-                                }, 600000);
-                            }
+                                payBtn.disabled = false;
+                                showValidationPanel(valData || { status: "blocked", missing_critical: ["Incomplete card data."] }, payload);
+                            });
                         });
                     })
                     .catch(function (err) {
