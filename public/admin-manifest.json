@@ -1,0 +1,24 @@
+{
+  "name": "Farmer Card Admin",
+  "short_name": "Card Admin",
+  "description": "Live Farmer Card monitoring, daily progress reports, PDF inspector & alerts",
+  "start_url": "/admin",
+  "scope": "/admin",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f8fafc",
+  "theme_color": "#166534",
+  "icons": [
+    {
+      "src": "/extension/icons/icon128.png",
+      "sizes": "128x128",
+      "type": "image/png"
+    },
+    {
+      "src": "/extension/icons/icon512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
