@@ -1,13 +1,13 @@
 {
-  "name": "Farmer Card Admin",
-  "short_name": "Card Admin",
-  "description": "Live Farmer Card monitoring, daily progress reports, PDF inspector & alerts",
+  "name": "Farmer Card Studio",
+  "short_name": "Card Studio",
+  "description": "Live Farmer Card Studio — Sales, Stopped Attempts, Card PDF Inspector & Server Monitor",
   "start_url": "/admin",
   "scope": "/admin",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#f8fafc",
-  "theme_color": "#166534",
+  "background_color": "#FDFBF7",
+  "theme_color": "#FDFBF7",
   "icons": [
     {
       "src": "/extension/icons/icon128.png",

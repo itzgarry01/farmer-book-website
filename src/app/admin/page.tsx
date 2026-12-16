@@ -1,35 +1,6 @@
 'use client';
 
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import {
-  Bell,
-  CheckCircle2,
-  AlertTriangle,
-  XCircle,
-  Download,
-  RefreshCw,
-  Search,
-  FileText,
-  Camera,
-  Lock,
-  LogOut,
-  X,
-  ExternalLink,
-  Smartphone,
-  BookOpen,
-  LayoutDashboard,
-  CreditCard,
-  Server,
-  ChevronRight,
-  Activity,
-  ShieldAlert,
-  TrendingUp,
-  Wifi,
-  WifiOff,
-  Zap,
-  Clock,
-  Sparkles,
-} from 'lucide-react';
 
 interface BackendNodeConfig {
   id: string;
@@ -38,24 +9,26 @@ interface BackendNodeConfig {
   url: string;
 }
 
+const RENDER2_BULK_PDF_BACKEND = 'https://agristack-extension-qaau.onrender.com';
+
 const BACKEND_NODES: BackendNodeConfig[] = [
   {
     id: 'azure',
     name: 'Azure Primary',
-    role: 'Main Fast Production Node',
+    role: 'Fast Card & Cached Report (<1s)',
     url: 'https://farmer-card-f6fradh5cde3esgq.indiasouthcentral-01.azurewebsites.net',
+  },
+  {
+    id: 'render2',
+    name: 'Render Backup 2 (App)',
+    role: 'Bulk All-Cards PDF & Backup',
+    url: 'https://agristack-extension-qaau.onrender.com',
   },
   {
     id: 'render1',
     name: 'Render Backup 1',
     role: 'Failover Cloud Node',
     url: 'https://agristack-extension.onrender.com',
-  },
-  {
-    id: 'render2',
-    name: 'Render Backup 2',
-    role: 'Secondary Failover Node',
-    url: 'https://agristack-extension-qaau.onrender.com',
   },
 ];
 
@@ -80,7 +53,17 @@ interface CardSummary {
   health_status: 'OK' | 'NO_PHOTO' | 'FAULTY' | 'BOOK';
   issues: string[];
   issue_origin: string;
-  pdf_url: string;
+  pdf_url?: string;
+}
+
+interface AttemptSummary {
+  type: 'BLOCKED' | 'WARNING' | 'ABANDONED' | string;
+  farmer_name?: string;
+  farmer_id?: string;
+  state_code?: string;
+  time_ist?: string;
+  reasons?: string;
+  order_id?: string;
 }
 
 interface ReportStats {
@@ -91,6 +74,9 @@ interface ReportStats {
   faulty_count: number;
   book_count: number;
   backend_error_count: number;
+  blocked_count?: number;
+  warning_count?: number;
+  abandoned_count?: number;
 }
 
 interface DailyReportResponse {
@@ -98,1464 +84,2221 @@ interface DailyReportResponse {
   date: string;
   stats: ReportStats;
   cards: CardSummary[];
-  notify_phone: string;
-  ntfy_topic: string;
-  ntfy_url: string;
-  sms_configured: boolean;
-  telegram_configured: boolean;
+  attempts?: AttemptSummary[];
+  notify_phone?: string;
+  ntfy_topic?: string;
+  ntfy_url?: string;
 }
 
 interface InspectResponse {
   status: string;
   card: CardSummary;
-  land_records: Array<{ khata?: string; khasra?: string; area?: string }>;
-  front_image: string;
-  back_image: string;
+  front_image?: string;
+  back_image?: string;
 }
 
-interface NodeHealthState {
-  id: string;
-  name: string;
-  role: string;
-  url: string;
+interface ServerHealthState extends BackendNodeConfig {
   status: 'checking' | 'online' | 'degraded' | 'offline';
-  latencyMs: number | null;
-  cashfreeEnabled?: boolean;
-  harfbuzzEnabled?: boolean;
-  templatesOk?: boolean;
-  version?: string;
-  errorText?: string;
-  checkedAt?: string;
-}
-
-interface SecurityAlertItem {
-  id: number;
-  event_type: string;
-  ip_address: string;
-  farmer_id: string;
-  details: string;
-  created_at: string;
+  latency: number | null;
+  info: {
+    status?: string;
+    cashfree_enabled?: boolean;
+    harfbuzz_enabled?: boolean;
+    front_template_present?: boolean;
+  };
 }
 
 type ActiveTab = 'overview' | 'cards' | 'servers' | 'alerts';
+type CardFilter = 'ALL' | 'ISSUES' | 'OK' | 'BOOK' | 'ATTEMPTS';
 
 function getTodayIST(): string {
-  const now = new Date();
-  const ist = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
-  return ist.toISOString().slice(0, 10);
+  return new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
 function getYesterdayIST(): string {
-  const now = new Date();
-  const ist = new Date(now.getTime() + 5.5 * 60 * 60 * 1000 - 24 * 60 * 60 * 1000);
-  return ist.toISOString().slice(0, 10);
+  return new Date(Date.now() + 5.5 * 3600 * 1000 - 86400000).toISOString().slice(0, 10);
 }
 
-function formatTimeNowIST(): string {
+function nowISTClock(): string {
   try {
     return new Date().toLocaleTimeString('en-IN', {
       timeZone: 'Asia/Kolkata',
       hour: '2-digit',
       minute: '2-digit',
-      second: '2-digit',
       hour12: true,
     });
   } catch {
-    return new Date().toTimeString().slice(0, 8);
+    return 'Now';
   }
 }
 
-function getInitials(name: string): string {
+function initials(name?: string): string {
   const parts = String(name || 'FC')
     .trim()
     .split(/\s+/)
     .filter(Boolean);
-  if (parts.length === 0) return 'FC';
+  if (!parts.length) return 'FC';
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
-export default function AdminMobileApp() {
-  const [adminKey, setAdminKey] = useState<string>('');
-  const [keyInput, setKeyInput] = useState<string>('');
-  const [authError, setAuthError] = useState<string>('');
-  const [isReady, setIsReady] = useState<boolean>(false);
+export default function FarmerCardStudioAdminPage() {
+  const [hydrated, setHydrated] = useState(false);
+  const [adminKey, setAdminKey] = useState('');
+  const [phone, setPhone] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPwd, setShowPwd] = useState(false);
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginError, setLoginError] = useState('');
 
+  const [ntfyTopic, setNtfyTopic] = useState('');
+  const [selectedDate, setSelectedDate] = useState(getTodayIST);
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
-  const [selectedDate, setSelectedDate] = useState<string>(getTodayIST());
+  const [cardFilter, setCardFilter] = useState<CardFilter>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+
   const [report, setReport] = useState<DailyReportResponse | null>(null);
-  const [activeServer, setActiveServer] = useState<string>(BACKEND_NODES[0].url);
-  const [loading, setLoading] = useState<boolean>(false);
-  const [errorMsg, setErrorMsg] = useState<string>('');
-  const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
+  const [syncing, setSyncing] = useState(false);
+  const [syncLabel, setSyncLabel] = useState('Connecting...');
+  const [syncState, setSyncState] = useState<'ok' | 'syncing' | 'err'>('syncing');
+  const [bannerErr, setBannerErr] = useState('');
 
-  const [nodeHealthList, setNodeHealthList] = useState<NodeHealthState[]>(
-    BACKEND_NODES.map((n) => ({
-      ...n,
-      status: 'checking',
-      latencyMs: null,
-    }))
+  const [serverStates, setServerStates] = useState<ServerHealthState[]>(() =>
+    BACKEND_NODES.map((n) => ({ ...n, status: 'checking', latency: null, info: {} }))
   );
-  const [checkingServers, setCheckingServers] = useState<boolean>(false);
-  const [securityAlerts, setSecurityAlerts] = useState<SecurityAlertItem[]>([]);
+  const [wakingAll, setWakingAll] = useState(false);
 
-  const [filterTab, setFilterTab] = useState<'ALL' | 'ISSUES' | 'OK' | 'BOOK'>('ALL');
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [inspectOpen, setInspectOpen] = useState(false);
+  const [inspectLoading, setInspectLoading] = useState(false);
+  const [inspectError, setInspectError] = useState('');
+  const [inspectLocalCard, setInspectLocalCard] = useState<CardSummary | null>(null);
+  const [inspectData, setInspectData] = useState<{ card: CardSummary; server: string; front_image?: string; back_image?: string } | null>(null);
 
-  const [inspectOpen, setInspectOpen] = useState<boolean>(false);
-  const [inspectLoading, setInspectLoading] = useState<boolean>(false);
-  const [inspectData, setInspectData] = useState<InspectResponse | null>(null);
-  const [inspectError, setInspectError] = useState<string>('');
-  const [inspectServer, setInspectServer] = useState<string>(BACKEND_NODES[0].url);
+  const [webNotifsEnabled, setWebNotifsEnabled] = useState(true);
 
-  const [notifyStatus, setNotifyStatus] = useState<string>('');
-  const [sendingNotify, setSendingNotify] = useState<boolean>(false);
+  const lastAutoTsRef = useRef(0);
+  const liveEventSourceRef = useRef<EventSource | null>(null);
 
-  // Pull-to-refresh touch tracking
-  const [pullY, setPullY] = useState<number>(0);
-  const touchStartYRef = useRef<number | null>(null);
-  const lastAutoSyncTsRef = useRef<number>(0);
-
+  // Hydrate persisted session cleanly on mount + register PWA service worker
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const saved = window.localStorage.getItem('farmer_admin_key') || '';
-      if (saved) setAdminKey(saved);
-      setIsReady(true);
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('/admin-sw.js').catch(() => {});
-      }
+    setHydrated(true);
+    try {
+      const savedKey = localStorage.getItem('fc_admin_key') || '';
+      const savedPhone = localStorage.getItem('fc_admin_phone') || '';
+      const savedTopic = localStorage.getItem('fc_ntfy_topic') || '';
+      const savedNotif = localStorage.getItem('fc_web_notifs') !== '0';
+      const denied = typeof Notification !== 'undefined' && Notification.permission === 'denied';
+      if (savedKey) setAdminKey(savedKey);
+      if (savedPhone) setPhone(savedPhone);
+      if (savedTopic) setNtfyTopic(savedTopic);
+      setWebNotifsEnabled(denied ? false : savedNotif);
+    } catch {
+      // Ignore storage failures
+    }
+
+    if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/admin-sw.js').catch(() => {});
     }
   }, []);
 
-  const pingSingleNode = useCallback(async (node: BackendNodeConfig): Promise<NodeHealthState> => {
-    const start = performance.now();
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 12000);
+  const handleLogout = useCallback(() => {
     try {
-      const res = await fetch(`${node.url}/health?_t=${Date.now()}`, {
-        cache: 'no-store',
-        signal: ctrl.signal,
-      });
-      clearTimeout(timer);
-      const elapsed = Math.round(performance.now() - start);
-      if (!res.ok) {
-        return {
-          ...node,
-          status: 'degraded',
-          latencyMs: elapsed,
-          errorText: `HTTP ${res.status}`,
-          checkedAt: formatTimeNowIST(),
-        };
-      }
-      const data = await res.json();
-      const templatesOk = Boolean(data.front_template_present && data.back_template_present);
-      const ok = data.status === 'online' && Boolean(data.cashfree_enabled) && templatesOk;
-      return {
-        ...node,
-        status: ok ? 'online' : 'degraded',
-        latencyMs: elapsed,
-        cashfreeEnabled: Boolean(data.cashfree_enabled),
-        harfbuzzEnabled: Boolean(data.harfbuzz_enabled),
-        templatesOk,
-        version: String(data.version || '2.1'),
-        checkedAt: formatTimeNowIST(),
-      };
-    } catch (err: unknown) {
-      clearTimeout(timer);
-      return {
-        ...node,
-        status: 'offline',
-        latencyMs: null,
-        errorText: err instanceof Error && err.name === 'AbortError' ? 'Timeout / Sleeping' : 'Unreachable',
-        checkedAt: formatTimeNowIST(),
-      };
+      localStorage.removeItem('fc_admin_key');
+    } catch {}
+    if (liveEventSourceRef.current) {
+      try {
+        liveEventSourceRef.current.close();
+      } catch {}
+      liveEventSourceRef.current = null;
     }
+    setAdminKey('');
+    setPassword('');
+    setReport(null);
+    setBannerErr('');
   }, []);
 
-  const checkAllBackends = useCallback(async () => {
-    setCheckingServers(true);
-    setNodeHealthList((prev) => prev.map((n) => ({ ...n, status: 'checking' })));
-    try {
-      const results = await Promise.all(BACKEND_NODES.map((node) => pingSingleNode(node)));
-      setNodeHealthList(results);
-    } finally {
-      setCheckingServers(false);
-    }
-  }, [pingSingleNode]);
-
-  const wakeSingleNode = async (node: BackendNodeConfig) => {
-    setNodeHealthList((prev) =>
-      prev.map((n) => (n.id === node.id ? { ...n, status: 'checking', errorText: undefined } : n))
-    );
-    const updated = await pingSingleNode(node);
-    setNodeHealthList((prev) => prev.map((n) => (n.id === node.id ? updated : n)));
-  };
-
-  const fetchWithFailover = useCallback(
-    async (path: string, keyVal: string, accept404TryNext = false) => {
-      let lastErr: Error | null = null;
+  const fetchAdminJson = useCallback(
+    async (
+      path: string,
+      keyOverride: string,
+      opts: { timeoutMs?: number; tryNextOn404?: boolean; checkNonEmpty?: boolean } = {}
+    ) => {
+      const targets = [BACKEND_NODES[0].url, BACKEND_NODES[2].url, BACKEND_NODES[1].url];
       const sep = path.includes('?') ? '&' : '?';
-      for (const node of BACKEND_NODES) {
+      let lastErr = new Error('Servers unreachable');
+      let emptyCandidate: { data: unknown; server: string } | null = null;
+
+      for (const base of targets) {
         try {
-          const res = await fetch(`${node.url}${path}${sep}_ts=${Date.now()}`, {
-            headers: { 'X-Admin-Key': keyVal },
+          const ctrl = new AbortController();
+          const tm = setTimeout(() => ctrl.abort(), opts.timeoutMs || 15000);
+          const res = await fetch(`${base}${path}${sep}_ts=${Date.now()}`, {
+            headers: { 'X-Admin-Key': keyOverride },
             cache: 'no-store',
+            signal: ctrl.signal,
           });
-          if (res.status === 403) {
-            throw new Error('INVALID_KEY');
-          }
-          if (res.status === 404 && accept404TryNext) {
-            lastErr = new Error('Record not found on server');
+          clearTimeout(tm);
+          if (res.status === 403) throw new Error('AUTH_EXPIRED');
+          if (res.status === 404 && opts.tryNextOn404) {
+            lastErr = new Error('Record not found');
             continue;
           }
-          if (!res.ok) {
-            throw new Error(`HTTP ${res.status}`);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const json = await res.json();
+          if (
+            opts.checkNonEmpty &&
+            Array.isArray(json.cards) &&
+            json.cards.length === 0 &&
+            base !== BACKEND_NODES[1].url
+          ) {
+            emptyCandidate = { data: json, server: base };
+            continue;
           }
-          setActiveServer(node.url);
-          return { data: await res.json(), server: node.url };
-        } catch (err: unknown) {
-          if (err instanceof Error && err.message === 'INVALID_KEY') {
-            throw err;
-          }
-          lastErr = err instanceof Error ? err : new Error('Server unreachable');
+          return { data: json, server: base };
+        } catch (e) {
+          if (e instanceof Error && e.message === 'AUTH_EXPIRED') throw e;
+          lastErr = e instanceof Error ? e : new Error('Request failed');
         }
       }
-      throw lastErr || new Error('All servers unreachable');
+      if (emptyCandidate) {
+        return emptyCandidate;
+      }
+      throw lastErr;
     },
     []
   );
 
-  const loadSecurityAlerts = useCallback(
-    async (keyVal: string) => {
+  const pingSingleNode = useCallback(async (node: BackendNodeConfig) => {
+    const t0 = performance.now();
+    setServerStates((prev) =>
+      prev.map((s) => (s.id === node.id ? { ...s, status: 'checking' } : s))
+    );
+    try {
+      const ctrl = new AbortController();
+      const tm = setTimeout(() => ctrl.abort(), 18000);
+      const res = await fetch(`${node.url}/health?_t=${Date.now()}`, {
+        cache: 'no-store',
+        signal: ctrl.signal,
+      });
+      clearTimeout(tm);
+      const ms = Math.round(performance.now() - t0);
+      const info = await res.json().catch(() => ({}));
+      setServerStates((prev) =>
+        prev.map((s) =>
+          s.id === node.id
+            ? {
+                ...node,
+                status: res.ok && info.status === 'online' ? 'online' : 'degraded',
+                latency: ms,
+                info,
+              }
+            : s
+        )
+      );
+    } catch {
+      setServerStates((prev) =>
+        prev.map((s) =>
+          s.id === node.id ? { ...node, status: 'offline', latency: null, info: {} } : s
+        )
+      );
+    }
+  }, []);
+
+  const pingAllServers = useCallback(async () => {
+    await Promise.all(BACKEND_NODES.map((n) => pingSingleNode(n)));
+  }, [pingSingleNode]);
+
+  const loadReport = useCallback(
+    async (dateStr: string, keyOverride: string) => {
+      if (!keyOverride) return;
+      setSyncing(true);
+      setSyncState('syncing');
+      setSyncLabel('Syncing latest...');
+      setBannerErr('');
+
       try {
-        const { data } = await fetchWithFailover(
-          `/security_logs?key=${encodeURIComponent(keyVal)}`,
-          keyVal
+        const { data, server } = await fetchAdminJson(
+          `/api/admin/daily_report?date=${encodeURIComponent(dateStr)}&key=${encodeURIComponent(keyOverride)}`,
+          keyOverride,
+          { checkNonEmpty: true }
         );
-        if (Array.isArray(data?.alerts)) {
-          setSecurityAlerts(data.alerts.slice(0, 12));
+        const rep = data as DailyReportResponse;
+        setReport(rep);
+        if (rep.ntfy_topic) {
+          setNtfyTopic(rep.ntfy_topic);
+          try {
+            localStorage.setItem('fc_ntfy_topic', rep.ntfy_topic);
+          } catch {}
+        }
+        lastAutoTsRef.current = Date.now();
+        const srvLabel = server.includes('azure')
+          ? 'Fast Sync'
+          : server.includes('qaau')
+          ? 'Render 2'
+          : 'Render 1';
+        setSyncState('ok');
+        setSyncLabel(`Synced ${nowISTClock()} (${srvLabel})`);
+      } catch (e) {
+        if (e instanceof Error && e.message === 'AUTH_EXPIRED') {
+          handleLogout();
+          return;
+        }
+        setSyncState('err');
+        setSyncLabel('Sync paused — tap Refresh');
+        setBannerErr(e instanceof Error ? e.message : 'Could not load report');
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [fetchAdminJson, handleLogout]
+  );
+
+  const refreshAll = useCallback(async () => {
+    if (!adminKey) return;
+    await Promise.all([loadReport(selectedDate, adminKey), pingAllServers()]);
+  }, [adminKey, selectedDate, loadReport, pingAllServers]);
+
+  // Initial fetch + reload when date changes
+  useEffect(() => {
+    if (!hydrated || !adminKey) return;
+    loadReport(selectedDate, adminKey);
+  }, [hydrated, adminKey, selectedDate, loadReport]);
+
+  useEffect(() => {
+    if (!hydrated || !adminKey) return;
+    pingAllServers();
+  }, [hydrated, adminKey, pingAllServers]);
+
+  // Auto-resume sync on tab visibility / focus / pageshow
+  useEffect(() => {
+    if (!adminKey) return;
+    const triggerResume = () => {
+      if (Date.now() - lastAutoTsRef.current > 4000) {
+        refreshAll();
+      }
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'visible') triggerResume();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('focus', triggerResume);
+    window.addEventListener('pageshow', triggerResume);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('focus', triggerResume);
+      window.removeEventListener('pageshow', triggerResume);
+    };
+  }, [adminKey, refreshAll]);
+
+  // Live SSE notifications from ntfy.sh while dashboard is open
+  useEffect(() => {
+    if (!adminKey || !ntfyTopic || typeof window === 'undefined' || !('EventSource' in window)) {
+      return;
+    }
+    if (liveEventSourceRef.current) {
+      try {
+        liveEventSourceRef.current.close();
+      } catch {}
+    }
+    const es = new EventSource(`https://ntfy.sh/${encodeURIComponent(ntfyTopic)}/sse`);
+    liveEventSourceRef.current = es;
+    es.onmessage = (ev) => {
+      try {
+        const payload = JSON.parse(ev.data || '{}');
+        if (payload.event !== 'message') return;
+        const title = payload.title || '🌾 Farmer Card Live Update';
+        const body = payload.message || 'New card activity detected';
+        if (
+          webNotifsEnabled &&
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted'
+        ) {
+          new Notification(title, { body, icon: '/extension/icons/icon128.png' });
+        }
+        if (selectedDate === getTodayIST()) {
+          refreshAll();
+        }
+      } catch {}
+    };
+    return () => {
+      try {
+        es.close();
+      } catch {}
+    };
+  }, [adminKey, ntfyTopic, webNotifsEnabled, selectedDate, refreshAll]);
+
+  const handleLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError('');
+    setLoginBusy(true);
+
+    let loggedIn = false;
+    let lastErr = 'Server unreachable';
+    const loginTargets = [BACKEND_NODES[0].url, BACKEND_NODES[1].url, BACKEND_NODES[2].url];
+
+    for (const base of loginTargets) {
+      try {
+        const ctrl = new AbortController();
+        const tm = setTimeout(() => ctrl.abort(), 15000);
+        const res = await fetch(`${base}/api/admin/mobile_login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone: phone.trim(), password: password.trim() }),
+          signal: ctrl.signal,
+        });
+        clearTimeout(tm);
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401 || res.status === 403) {
+          lastErr = data.error || 'Wrong mobile number or password';
+          loggedIn = false;
+          break;
+        }
+        if (res.ok && data.admin_key) {
+          const nextPhone = data.phone || phone.trim();
+          const nextTopic = data.ntfy_topic || '';
+          try {
+            localStorage.setItem('fc_admin_key', data.admin_key);
+            localStorage.setItem('fc_admin_phone', nextPhone);
+            if (nextTopic) localStorage.setItem('fc_ntfy_topic', nextTopic);
+          } catch {}
+          setPhone(nextPhone);
+          setNtfyTopic(nextTopic);
+          setAdminKey(data.admin_key);
+          loggedIn = true;
+          break;
         }
       } catch {
-        // Optional telemetry; ignore silently
+        lastErr = 'Server unreachable — please retry';
       }
-    },
-    [fetchWithFailover]
-  );
-
-  const loadDailyReport = useCallback(
-    async (dateStr: string, keyVal: string) => {
-      if (!keyVal) return;
-      setLoading(true);
-      setErrorMsg('');
-      setAuthError('');
-      try {
-        const { data } = await fetchWithFailover(
-          `/api/admin/daily_report?date=${encodeURIComponent(dateStr)}&key=${encodeURIComponent(keyVal)}`,
-          keyVal
-        );
-        setReport(data as DailyReportResponse);
-        setLastSyncedAt(formatTimeNowIST());
-        lastAutoSyncTsRef.current = Date.now();
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Failed to load';
-        if (msg === 'INVALID_KEY') {
-          setAuthError('Wrong Admin Key. Please enter the valid ADMIN_API_KEY.');
-          setAdminKey('');
-          if (typeof window !== 'undefined') {
-            window.localStorage.removeItem('farmer_admin_key');
-          }
-        } else {
-          setErrorMsg(msg);
-        }
-      } finally {
-        setLoading(false);
-      }
-    },
-    [fetchWithFailover]
-  );
-
-  const refreshEverything = useCallback(
-    async (dateStr = selectedDate, keyVal = adminKey) => {
-      if (!keyVal) return;
-      await Promise.all([
-        loadDailyReport(dateStr, keyVal),
-        checkAllBackends(),
-        loadSecurityAlerts(keyVal),
-      ]);
-    },
-    [selectedDate, adminKey, loadDailyReport, checkAllBackends, loadSecurityAlerts]
-  );
-
-  // Initial load whenever key or selected date changes
-  useEffect(() => {
-    if (isReady && adminKey) {
-      refreshEverything(selectedDate, adminKey);
     }
-  }, [isReady, adminKey, selectedDate, refreshEverything]);
 
-  // Auto-fetch latest record every time app is opened, focused, or brought back from background!
-  useEffect(() => {
-    if (!isReady || !adminKey || typeof window === 'undefined') return;
-    const triggerAutoRefresh = () => {
-      if (document.visibilityState && document.visibilityState !== 'visible') return;
-      const now = Date.now();
-      if (now - lastAutoSyncTsRef.current < 4000) return;
-      refreshEverything(selectedDate, adminKey);
-    };
-    document.addEventListener('visibilitychange', triggerAutoRefresh);
-    window.addEventListener('focus', triggerAutoRefresh);
-    window.addEventListener('pageshow', triggerAutoRefresh);
-    return () => {
-      document.removeEventListener('visibilitychange', triggerAutoRefresh);
-      window.removeEventListener('focus', triggerAutoRefresh);
-      window.removeEventListener('pageshow', triggerAutoRefresh);
-    };
-  }, [isReady, adminKey, selectedDate, refreshEverything]);
-
-  const handleTouchStart = (e: React.TouchEvent) => {
-    if (typeof window !== 'undefined' && window.scrollY <= 4) {
-      touchStartYRef.current = e.touches[0].clientY;
-    } else {
-      touchStartYRef.current = null;
+    setLoginBusy(false);
+    if (!loggedIn) {
+      setLoginError(lastErr);
     }
   };
 
-  const handleTouchMove = (e: React.TouchEvent) => {
-    if (touchStartYRef.current === null) return;
-    const diff = e.touches[0].clientY - touchStartYRef.current;
-    if (diff > 0) {
-      setPullY(Math.min(diff * 0.45, 72));
-    }
+  const triggerPdfDownload = (url: string) => {
+    window.open(url, '_blank', 'noopener,noreferrer');
   };
 
-  const handleTouchEnd = () => {
-    if (pullY >= 52 && !loading) {
-      refreshEverything(selectedDate, adminKey);
-    }
-    setPullY(0);
-    touchStartYRef.current = null;
-  };
-
-  const handleLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = keyInput.trim();
-    if (!trimmed) return;
-    if (typeof window !== 'undefined') {
-      window.localStorage.setItem('farmer_admin_key', trimmed);
-    }
-    setAdminKey(trimmed);
-  };
-
-  const handleLogout = () => {
-    if (typeof window !== 'undefined') {
-      window.localStorage.removeItem('farmer_admin_key');
-    }
-    setAdminKey('');
-    setReport(null);
-  };
-
-  const openInspector = async (card: CardSummary) => {
-    if (!card.session_id) return;
-    setInspectOpen(true);
-    setInspectLoading(true);
-    setInspectError('');
+  const openCardInspect = async (cardKey: string) => {
+    const cards = report?.cards || [];
+    const local = cards.find((c) => c.session_id === cardKey || c.order_id === cardKey) || null;
+    setInspectLocalCard(local);
     setInspectData(null);
+    setInspectError('');
+    setInspectOpen(true);
+
+    if (local && !local.session_id) {
+      setInspectLoading(false);
+      return;
+    }
+
+    setInspectLoading(true);
     try {
-      const { data, server } = await fetchWithFailover(
-        `/api/admin/card_inspect?session_id=${encodeURIComponent(card.session_id)}&key=${encodeURIComponent(adminKey)}`,
+      const { data, server } = await fetchAdminJson(
+        `/api/admin/card_inspect?session_id=${encodeURIComponent(cardKey)}&key=${encodeURIComponent(adminKey)}`,
         adminKey,
-        true
+        { tryNextOn404: true, timeoutMs: 20000 }
       );
-      setInspectServer(server);
-      setInspectData(data as InspectResponse);
-    } catch (err: unknown) {
-      setInspectError(err instanceof Error ? err.message : 'Could not inspect card');
+      const parsed = data as InspectResponse;
+      setInspectData({
+        card: parsed.card,
+        server,
+        front_image: parsed.front_image,
+        back_image: parsed.back_image,
+      });
+    } catch (e) {
+      setInspectError(e instanceof Error ? e.message : 'Timeout');
     } finally {
       setInspectLoading(false);
     }
   };
 
-  const triggerTestNotification = async () => {
-    setSendingNotify(true);
-    setNotifyStatus('');
-    try {
-      const res = await fetch(
-        `${activeServer}/api/admin/trigger_daily_digest?date=${encodeURIComponent(selectedDate)}&key=${encodeURIComponent(adminKey)}`,
-        { method: 'POST', headers: { 'X-Admin-Key': adminKey }, cache: 'no-store' }
-      );
-      const data = await res.json();
-      if (res.ok) {
-        const ch = data.channels || {};
-        setNotifyStatus(
-          `Alert sent! Push (ntfy): ${ch.ntfy || 'ok'} | SMS (${data.notify_phone}): ${ch.fast2sms || 'key pending'}`
-        );
-      } else {
-        setNotifyStatus(`Error: ${data.error || 'Failed to send'}`);
-      }
-    } catch (err: unknown) {
-      setNotifyStatus(`Error: ${err instanceof Error ? err.message : 'Network error'}`);
-    } finally {
-      setSendingNotify(false);
-    }
+  const handleWakeAll = async () => {
+    setWakingAll(true);
+    await refreshAll();
+    setWakingAll(false);
   };
 
-  const filteredCards = useMemo(() => {
-    if (!report?.cards) return [];
-    const q = searchQuery.trim().toLowerCase();
-    return report.cards.filter((c) => {
-      if (filterTab === 'ISSUES' && c.health_status !== 'FAULTY' && c.health_status !== 'NO_PHOTO') {
-        return false;
-      }
-      if (filterTab === 'OK' && c.health_status !== 'OK') return false;
-      if (filterTab === 'BOOK' && c.health_status !== 'BOOK') return false;
-      if (!q) return true;
-      return (
-        c.farmer_name.toLowerCase().includes(q) ||
-        c.farmer_id.toLowerCase().includes(q) ||
-        c.aadhaar.toLowerCase().includes(q) ||
-        c.phone.toLowerCase().includes(q) ||
-        c.order_id.toLowerCase().includes(q) ||
-        c.tx_id.toLowerCase().includes(q)
-      );
-    });
-  }, [report, filterTab, searchQuery]);
+  const handleToggleNotifs = async () => {
+    if (!webNotifsEnabled && typeof Notification !== 'undefined' && Notification.permission !== 'granted') {
+      try {
+        const perm = await Notification.requestPermission();
+        if (perm === 'denied') {
+          alert('Please allow notifications in your browser settings to receive live alerts.');
+          setWebNotifsEnabled(false);
+          return;
+        }
+      } catch {}
+    }
+    const next = !webNotifsEnabled;
+    setWebNotifsEnabled(next);
+    try {
+      localStorage.setItem('fc_web_notifs', next ? '1' : '0');
+    } catch {}
+  };
 
-  // Hourly bucket distribution for Stripe-style mini bar chart
-  const hourlyBuckets = useMemo(() => {
-    const counts = new Array(24).fill(0);
-    if (!report?.cards) return { bars: counts.slice(6, 23), labels: [] as string[], max: 1 };
-    for (const c of report.cards) {
-      const match = String(c.time_ist || '').match(/\s(\d{2}):/);
-      if (match) {
-        const hr = parseInt(match[1], 10);
-        if (hr >= 0 && hr < 24) counts[hr] += 1;
+  const handleSendTestAlert = async () => {
+    const st = report?.stats;
+    const msg = `Total Paid: ${st?.total_paid || 0} (₹${Math.round(st?.total_amount_inr || 0)}) • Valid OK: ${st?.ok_count || 0} • Issues: ${(st?.no_photo_count || 0) + (st?.faulty_count || 0)}`;
+    if (typeof Notification !== 'undefined') {
+      if (Notification.permission === 'default') {
+        try {
+          await Notification.requestPermission();
+        } catch {}
+      }
+      if (Notification.permission === 'granted') {
+        new Notification('🌾 Farmer Card Live Update', {
+          body: msg,
+          icon: '/extension/icons/icon128.png',
+        });
+        return;
       }
     }
-    const sliced = counts.slice(6, 23); // 6 AM to 10 PM IST
-    const maxVal = Math.max(1, ...sliced);
-    return { bars: sliced, max: maxVal };
-  }, [report]);
-
-  const onlineServerCount = useMemo(
-    () => nodeHealthList.filter((n) => n.status === 'online').length,
-    [nodeHealthList]
-  );
-
-  if (!isReady) return null;
-
-  if (!adminKey) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-[#064E3B] via-[#065F46] to-slate-900 p-5">
-        <form
-          onSubmit={handleLogin}
-          className="w-full max-w-sm bg-white/95 backdrop-blur-xl rounded-3xl shadow-2xl border border-white/40 p-6 space-y-5"
-        >
-          <div className="flex items-center gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex items-center justify-center shadow-lg shadow-emerald-600/30">
-              <Lock className="w-5 h-5" />
-            </div>
-            <div>
-              <h1 className="text-lg font-black text-slate-900 tracking-tight">Farmer Card Admin</h1>
-              <p className="text-xs font-medium text-slate-500">Live Sales, PDF Inspector &amp; Server Pulse</p>
-            </div>
-          </div>
-
-          {authError && (
-            <div className="p-3 rounded-2xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700">
-              {authError}
-            </div>
-          )}
-
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5">
-              Admin Access Key
-            </label>
-            <input
-              type="password"
-              value={keyInput}
-              onChange={(e) => setKeyInput(e.target.value)}
-              placeholder="Enter ADMIN_API_KEY"
-              className="w-full px-4 py-3 rounded-2xl bg-slate-50 border border-slate-200 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white transition"
-              required
-            />
-          </div>
-
-          <button
-            type="submit"
-            className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-700 to-teal-700 hover:from-emerald-800 hover:to-teal-800 text-white font-bold text-sm shadow-lg shadow-emerald-700/25 transition active:scale-[0.98]"
-          >
-            Unlock Mobile App
-          </button>
-        </form>
-      </div>
-    );
-  }
+    alert(msg);
+  };
 
   const stats = report?.stats;
-  const issueTotal = (stats?.no_photo_count || 0) + (stats?.faulty_count || 0);
-  const totalDenominator = Math.max(1, stats?.total_paid || 0);
-  const okPct = Math.round(((stats?.ok_count || 0) / totalDenominator) * 100);
-  const noPhotoPct = Math.round(((stats?.no_photo_count || 0) / totalDenominator) * 100);
-  const faultyPct = Math.round(((stats?.faulty_count || 0) / totalDenominator) * 100);
+  const cards = useMemo(() => report?.cards || [], [report]);
+  const attempts = useMemo(() => report?.attempts || [], [report]);
+  const issTotal = (stats?.no_photo_count || 0) + (stats?.faulty_count || 0);
+  const denom = Math.max(1, stats?.total_paid || 0);
+  const okPct = Math.round(((stats?.ok_count || 0) / denom) * 100);
+  const npPct = Math.round(((stats?.no_photo_count || 0) / denom) * 100);
+  const flPct = Math.round(((stats?.faulty_count || 0) / denom) * 100);
+  const cardOnly = Math.max(0, (stats?.total_paid || 0) - (stats?.book_count || 0));
+
+  const hourlyBars = useMemo(() => {
+    const buckets = new Array(24).fill(0);
+    cards.forEach((c) => {
+      const m = String(c.time_ist || '').match(/\s(\d{2}):/);
+      if (m) {
+        const h = parseInt(m[1], 10);
+        if (h >= 0 && h < 24) buckets[h]++;
+      }
+    });
+    const slice = buckets.slice(6, 23);
+    const maxB = Math.max(1, ...slice);
+    return slice.map((v, idx) => ({
+      hour: idx + 6,
+      count: v,
+      pct: v > 0 ? Math.max(16, Math.round((v / maxB) * 100)) : 12,
+    }));
+  }, [cards]);
+
+  const filteredCards = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return cards.filter((c) => {
+      if (cardFilter === 'ISSUES' && c.health_status !== 'FAULTY' && c.health_status !== 'NO_PHOTO')
+        return false;
+      if (cardFilter === 'OK' && c.health_status !== 'OK') return false;
+      if (cardFilter === 'BOOK' && c.health_status !== 'BOOK') return false;
+      if (!q) return true;
+      return [c.farmer_name, c.farmer_id, c.aadhaar, c.phone, c.order_id, c.tx_id].some((v) =>
+        String(v || '').toLowerCase().includes(q)
+      );
+    });
+  }, [cards, cardFilter, searchQuery]);
+
+  const filteredAttempts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return attempts.filter((a) => {
+      if (!q) return true;
+      return [a.farmer_name, a.farmer_id, a.reasons, a.order_id].some((v) =>
+        String(v || '').toLowerCase().includes(q)
+      );
+    });
+  }, [attempts, searchQuery]);
+
+  const jumpToFilter = (f: CardFilter) => {
+    setCardFilter(f);
+    setActiveTab('cards');
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const switchTab = (t: ActiveTab) => {
+    setActiveTab(t);
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const renderCardRow = (c: CardSummary) => {
+    const hs = c.health_status;
+    const avCls =
+      hs === 'OK' ? 'av-ok' : hs === 'NO_PHOTO' ? 'av-np' : hs === 'BOOK' ? 'av-bk' : 'av-fl';
+    const bCls =
+      hs === 'OK' ? 'b-ok' : hs === 'NO_PHOTO' ? 'b-np' : hs === 'BOOK' ? 'b-bk' : 'b-fl';
+    const bLbl = hs === 'OK' ? 'VALID OK' : hs === 'NO_PHOTO' ? 'NO PHOTO' : hs;
+    const avTxt = hs === 'BOOK' ? '📖' : initials(c.farmer_name);
+    const timeShort = String(c.time_ist || '').slice(11, 16) || '--:--';
+    const cardKey = c.session_id || c.order_id || '';
+
+    return (
+      <button
+        key={cardKey + timeShort}
+        className="card-item"
+        type="button"
+        onClick={() => openCardInspect(cardKey)}
+      >
+        <div className={`c-avatar ${avCls}`}>{avTxt}</div>
+        <div className="c-mid">
+          <div className="c-row1">
+            <span className="c-name">{c.farmer_name || 'Unknown'}</span>
+            <span className={`badge ${bCls}`}>{bLbl}</span>
+          </div>
+          <div className="c-meta">
+            ID: {c.farmer_id} • {c.state_code} • {timeShort}
+          </div>
+          {c.issues && c.issues.length > 0 && hs !== 'BOOK' && (
+            <div className="c-issue">{c.issues[0]}</div>
+          )}
+        </div>
+        <div className="c-right">
+          <div className="c-amt tabular">₹{Math.round(c.amount_inr || 0)}</div>
+          <div className="c-pay">{c.payment_group || 'UPI'}</div>
+        </div>
+      </button>
+    );
+  };
+
+  if (!hydrated) {
+    return <div className="studio-root" style={{ minHeight: '100vh', background: '#FDFBF7' }} />;
+  }
 
   return (
-    <div
-      className="min-h-screen bg-[#F4F6F5] pb-28 max-w-2xl mx-auto relative"
-      onTouchStart={handleTouchStart}
-      onTouchMove={handleTouchMove}
-      onTouchEnd={handleTouchEnd}
-    >
-      {/* Pull-to-refresh feedback strip */}
-      {pullY > 10 && (
-        <div
-          className="flex items-center justify-center gap-2 text-xs font-bold text-emerald-800 bg-emerald-100/90 transition-all overflow-hidden"
-          style={{ height: `${Math.round(pullY)}px` }}
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${pullY >= 52 ? 'animate-spin' : ''}`} />
-          <span>{pullY >= 52 ? 'Release to fetch latest data...' : 'Pull down to refresh'}</span>
-        </div>
-      )}
+    <div className="studio-root">
+      <style jsx global>{`
+        :root {
+          --bg-cream: #FDFBF7;
+          --surface: #FFFFFF;
+          --cocoa: #3D342F;
+          --cocoa-muted: #84776F;
+          --mint-bg: #E6FAF0;
+          --mint-text: #047857;
+          --mint-accent: #10B981;
+          --butter-bg: #FEF5D4;
+          --butter-text: #B45309;
+          --rose-bg: #FFEBF0;
+          --rose-text: #BE123C;
+          --sky-bg: #E8F2FF;
+          --sky-text: #1D4ED8;
+          --lavender-bg: #F3EFFF;
+          --lavender-text: #6D28D9;
+          --shadow-soft: 0 10px 28px rgba(130, 110, 95, 0.08);
+          --shadow-card: 0 6px 18px rgba(130, 110, 95, 0.06);
+          --border-soft: 1px solid rgba(130, 110, 95, 0.09);
+        }
+        .studio-root,
+        .studio-root * {
+          box-sizing: border-box;
+          -webkit-tap-highlight-color: transparent;
+          font-family: 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        }
+        .studio-root {
+          min-height: 100vh;
+          background: var(--bg-cream);
+          color: var(--cocoa);
+          padding-bottom: 98px;
+        }
+        .studio-shell {
+          max-width: 680px;
+          margin: 0 auto;
+        }
+        .tabular {
+          font-variant-numeric: tabular-nums;
+        }
+        .login-screen {
+          min-height: 100vh;
+          display: flex;
+          flex-direction: column;
+          justify-content: center;
+          padding: 24px 20px;
+          background: radial-gradient(circle at 15% 15%, #FFEBF0 0%, transparent 45%),
+            radial-gradient(circle at 85% 20%, #E6FAF0 0%, transparent 50%),
+            radial-gradient(circle at 50% 90%, #FEF5D4 0%, transparent 50%),
+            #FDFBF7;
+        }
+        .login-card {
+          background: rgba(255, 255, 255, 0.94);
+          backdrop-filter: blur(18px);
+          border-radius: 34px;
+          padding: 28px 22px;
+          box-shadow: 0 18px 45px rgba(120, 100, 90, 0.12);
+          border: 1.5px solid rgba(255, 255, 255, 0.85);
+          max-width: 410px;
+          width: 100%;
+          margin: 0 auto;
+        }
+        .mascot-wrap {
+          width: 82px;
+          height: 82px;
+          border-radius: 28px;
+          background: linear-gradient(135deg, #D1FAE5 0%, #FEF3C7 100%);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          margin: 0 auto 14px;
+          box-shadow: 0 8px 20px rgba(16, 185, 129, 0.18);
+          animation: floaty 3s ease-in-out infinite;
+        }
+        @keyframes floaty {
+          0%, 100% { transform: translateY(0px); }
+          50% { transform: translateY(-5px); }
+        }
+        .login-title {
+          text-align: center;
+          font-size: 22px;
+          font-weight: 900;
+          margin: 0;
+          letter-spacing: -0.3px;
+        }
+        .login-sub {
+          text-align: center;
+          font-size: 12.5px;
+          font-weight: 700;
+          color: var(--cocoa-muted);
+          margin: 4px 0 20px;
+        }
+        .field-lbl {
+          display: block;
+          font-size: 12px;
+          font-weight: 800;
+          color: var(--cocoa);
+          margin-bottom: 6px;
+          padding-left: 4px;
+        }
+        .input-box {
+          width: 100%;
+          border: 1.5px solid #EAE2DA;
+          background: #FAF7F2;
+          border-radius: 18px;
+          padding: 13px 15px;
+          font-size: 14.5px;
+          font-weight: 700;
+          color: var(--cocoa);
+          outline: none;
+          transition: border-color 0.2s, background 0.2s;
+        }
+        .input-box:focus {
+          border-color: #10B981;
+          background: #FFFFFF;
+        }
+        .pwd-wrap { position: relative; }
+        .pwd-toggle {
+          position: absolute;
+          right: 12px;
+          top: 50%;
+          transform: translateY(-50%);
+          border: none;
+          background: #EFE9E2;
+          color: var(--cocoa);
+          font-size: 11px;
+          font-weight: 800;
+          padding: 5px 10px;
+          border-radius: 10px;
+          cursor: pointer;
+        }
+        .btn-cute-primary {
+          width: 100%;
+          border: none;
+          border-radius: 20px;
+          padding: 15px;
+          font-size: 15px;
+          font-weight: 900;
+          color: #FFFFFF;
+          background: linear-gradient(135deg, #059669 0%, #10B981 100%);
+          box-shadow: 0 10px 24px rgba(16, 185, 129, 0.28);
+          cursor: pointer;
+          transition: transform 0.14s;
+        }
+        .btn-cute-primary:active { transform: scale(0.97); }
+        .btn-cute-primary:disabled { opacity: 0.65; }
+        .err-pill {
+          background: var(--rose-bg);
+          color: var(--rose-text);
+          padding: 10px 14px;
+          border-radius: 16px;
+          font-size: 12px;
+          font-weight: 800;
+          margin-bottom: 14px;
+          text-align: center;
+        }
+        .app-header {
+          position: sticky;
+          top: 0;
+          z-index: 30;
+          background: rgba(253, 251, 247, 0.9);
+          backdrop-filter: blur(16px);
+          padding: 14px 16px 10px;
+          border-bottom: 1px solid rgba(130, 110, 95, 0.08);
+        }
+        .hdr-top {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+        }
+        .greet-row {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+        }
+        .avatar-cute {
+          width: 42px;
+          height: 42px;
+          border-radius: 16px;
+          background: linear-gradient(135deg, #A7F3D0 0%, #FDE68A 100%);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          font-size: 20px;
+          box-shadow: 0 4px 12px rgba(16, 185, 129, 0.15);
+          flex-shrink: 0;
+        }
+        .hdr-title {
+          font-size: 16px;
+          font-weight: 900;
+          margin: 0;
+          line-height: 1.2;
+        }
+        .sync-line {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          font-size: 11px;
+          font-weight: 700;
+          color: var(--cocoa-muted);
+          margin-top: 2px;
+        }
+        .dot-pulse {
+          width: 8px;
+          height: 8px;
+          border-radius: 50%;
+          background: #10B981;
+          display: inline-block;
+          box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22);
+        }
+        .dot-pulse.syncing { background: #F59E0B; animation: pulse 0.9s infinite; }
+        .dot-pulse.err { background: #E11D48; }
+        @keyframes pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.35); } }
+        .hdr-actions {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+        }
+        .pill-btn {
+          border: none;
+          background: #FFFFFF;
+          color: var(--cocoa);
+          border-radius: 16px;
+          padding: 8px 12px;
+          font-size: 12px;
+          font-weight: 800;
+          box-shadow: var(--shadow-card);
+          border: var(--border-soft);
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          cursor: pointer;
+        }
+        .pill-btn:active { transform: scale(0.95); }
+        .pill-btn.mint { background: var(--mint-bg); color: var(--mint-text); }
+        .spin { display: inline-block; animation: spin 0.9s linear infinite; }
+        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        .date-strip {
+          display: flex;
+          align-items: center;
+          gap: 7px;
+          margin-top: 11px;
+          overflow-x: auto;
+          padding-bottom: 2px;
+          scrollbar-width: none;
+        }
+        .date-strip::-webkit-scrollbar { display: none; }
+        .chip {
+          border: none;
+          background: #FFFFFF;
+          color: var(--cocoa-muted);
+          border-radius: 999px;
+          padding: 7px 14px;
+          font-size: 12px;
+          font-weight: 800;
+          border: var(--border-soft);
+          white-space: nowrap;
+          cursor: pointer;
+        }
+        .chip.active {
+          background: var(--cocoa);
+          color: #FFFFFF;
+          box-shadow: 0 4px 12px rgba(61, 52, 47, 0.18);
+        }
+        .chip-date-input {
+          background: #FFFFFF;
+          color: var(--cocoa);
+          border: var(--border-soft);
+          border-radius: 999px;
+          padding: 5px 11px;
+          font-size: 11.5px;
+          font-weight: 800;
+          outline: none;
+        }
+        .chip-all-pdf {
+          margin-left: auto;
+          background: var(--butter-bg);
+          color: var(--butter-text);
+          border: 1px solid rgba(245, 158, 11, 0.25);
+          border-radius: 999px;
+          padding: 7px 13px;
+          font-size: 11.5px;
+          font-weight: 900;
+          white-space: nowrap;
+          cursor: pointer;
+        }
+        .main-wrap {
+          padding: 14px 16px;
+          display: flex;
+          flex-direction: column;
+          gap: 14px;
+        }
+        .hero-card {
+          border-radius: 30px;
+          padding: 20px;
+          background: linear-gradient(135deg, #D1FAE5 0%, #E6F6EC 45%, #FEF3C7 100%);
+          box-shadow: 0 14px 32px rgba(16, 185, 129, 0.14);
+          border: 1.5px solid rgba(255, 255, 255, 0.9);
+          position: relative;
+          overflow: hidden;
+        }
+        .hero-tag {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          background: rgba(255, 255, 255, 0.8);
+          color: var(--mint-text);
+          padding: 5px 11px;
+          border-radius: 999px;
+          font-size: 11px;
+          font-weight: 900;
+        }
+        .hero-top {
+          display: flex;
+          align-items: flex-start;
+          justify-content: space-between;
+          gap: 10px;
+        }
+        .hero-amount {
+          font-size: 38px;
+          font-weight: 900;
+          color: #064E3B;
+          margin: 10px 0 2px;
+          line-height: 1;
+          letter-spacing: -1px;
+        }
+        .hero-sub {
+          font-size: 12.5px;
+          font-weight: 800;
+          color: #065F46;
+          opacity: 0.85;
+        }
+        .hero-go-btn {
+          border: none;
+          background: #FFFFFF;
+          color: #064E3B;
+          border-radius: 18px;
+          padding: 10px 14px;
+          font-size: 12px;
+          font-weight: 900;
+          box-shadow: 0 6px 16px rgba(6, 78, 59, 0.12);
+          cursor: pointer;
+        }
+        .prog-wrap {
+          margin-top: 16px;
+          background: rgba(255, 255, 255, 0.72);
+          border-radius: 18px;
+          padding: 10px 12px;
+        }
+        .prog-labels {
+          display: flex;
+          justify-content: space-between;
+          font-size: 11px;
+          font-weight: 800;
+          color: #065F46;
+          margin-bottom: 6px;
+        }
+        .prog-track {
+          height: 10px;
+          border-radius: 999px;
+          background: rgba(6, 78, 59, 0.1);
+          overflow: hidden;
+          display: flex;
+        }
+        .prog-ok { background: #10B981; height: 100%; transition: width 0.3s; }
+        .prog-np { background: #F59E0B; height: 100%; transition: width 0.3s; }
+        .prog-fl { background: #F43F5E; height: 100%; transition: width 0.3s; }
+        .bento-grid {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 11px;
+        }
+        .bento-tile {
+          border: none;
+          text-align: left;
+          border-radius: 26px;
+          padding: 15px;
+          box-shadow: var(--shadow-card);
+          border: 1.5px solid rgba(255, 255, 255, 0.9);
+          cursor: pointer;
+          transition: transform 0.14s;
+        }
+        .bento-tile:active { transform: scale(0.97); }
+        .bento-mint { background: var(--mint-bg); }
+        .bento-butter { background: var(--butter-bg); }
+        .bento-rose { background: var(--rose-bg); }
+        .bento-sky { background: var(--sky-bg); }
+        .bento-icon {
+          width: 34px;
+          height: 34px;
+          border-radius: 12px;
+          background: rgba(255, 255, 255, 0.85);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          font-size: 16px;
+          margin-bottom: 8px;
+        }
+        .bento-label { font-size: 11.5px; font-weight: 800; color: var(--cocoa-muted); }
+        .bento-val { font-size: 24px; font-weight: 900; color: var(--cocoa); line-height: 1.15; margin-top: 2px; }
+        .bento-foot { font-size: 11px; font-weight: 800; margin-top: 4px; opacity: 0.85; }
+        .cozy-card {
+          background: var(--surface);
+          border-radius: 26px;
+          padding: 16px;
+          box-shadow: var(--shadow-soft);
+          border: var(--border-soft);
+        }
+        .sec-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          margin-bottom: 10px;
+        }
+        .sec-title { font-size: 13.5px; font-weight: 900; margin: 0; }
+        .sec-link {
+          border: none;
+          background: none;
+          color: var(--mint-text);
+          font-size: 12px;
+          font-weight: 900;
+          cursor: pointer;
+        }
+        .bars-wrap {
+          display: flex;
+          align-items: flex-end;
+          gap: 4px;
+          height: 62px;
+          padding-top: 8px;
+        }
+        .bar-col { flex: 1; height: 100%; display: flex; align-items: flex-end; }
+        .bar-fill { width: 100%; border-radius: 6px; background: #D1FAE5; transition: height 0.3s; }
+        .bar-fill.has { background: linear-gradient(180deg, #10B981 0%, #34D399 100%); }
+        .bar-axis {
+          display: flex;
+          justify-content: space-between;
+          font-size: 10px;
+          font-weight: 800;
+          color: var(--cocoa-muted);
+          margin-top: 6px;
+        }
+        .srv-mini-grid {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 8px;
+        }
+        .srv-mini {
+          border-radius: 18px;
+          padding: 10px;
+          background: #FAF7F2;
+          border: var(--border-soft);
+          text-align: left;
+          cursor: pointer;
+        }
+        .srv-mini.ok { background: var(--mint-bg); }
+        .srv-mini.bad { background: var(--rose-bg); }
+        .srv-mini-top {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          font-size: 10px;
+          font-weight: 900;
+        }
+        .srv-mini-name {
+          font-size: 11px;
+          font-weight: 900;
+          margin-top: 5px;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .search-box {
+          width: 100%;
+          background: #FFFFFF;
+          border: var(--border-soft);
+          border-radius: 20px;
+          padding: 13px 16px;
+          font-size: 13.5px;
+          font-weight: 700;
+          color: var(--cocoa);
+          box-shadow: var(--shadow-card);
+          outline: none;
+        }
+        .search-box:focus { border-color: #10B981; }
+        .card-item {
+          width: 100%;
+          border: none;
+          text-align: left;
+          background: #FFFFFF;
+          border-radius: 24px;
+          padding: 13px 14px;
+          box-shadow: var(--shadow-card);
+          border: var(--border-soft);
+          display: flex;
+          align-items: center;
+          gap: 12px;
+          cursor: pointer;
+          transition: transform 0.12s;
+        }
+        .card-item:active { transform: scale(0.985); }
+        .c-avatar {
+          width: 44px;
+          height: 44px;
+          border-radius: 16px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          font-size: 13.5px;
+          font-weight: 900;
+          flex-shrink: 0;
+        }
+        .av-ok { background: var(--mint-bg); color: var(--mint-text); }
+        .av-np { background: var(--butter-bg); color: var(--butter-text); }
+        .av-fl { background: var(--rose-bg); color: var(--rose-text); }
+        .av-bk { background: var(--sky-bg); color: var(--sky-text); }
+        .c-mid { flex: 1; min-width: 0; }
+        .c-row1 { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+        .c-name {
+          font-size: 14px;
+          font-weight: 900;
+          color: var(--cocoa);
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          max-width: 240px;
+        }
+        .badge { padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 900; }
+        .b-ok { background: var(--mint-bg); color: var(--mint-text); }
+        .b-np { background: var(--butter-bg); color: var(--butter-text); }
+        .b-fl { background: var(--rose-bg); color: var(--rose-text); }
+        .b-bk { background: var(--sky-bg); color: var(--sky-text); }
+        .c-meta {
+          font-size: 11px;
+          font-weight: 700;
+          color: var(--cocoa-muted);
+          margin-top: 2px;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .c-issue {
+          font-size: 11px;
+          font-weight: 800;
+          color: var(--butter-text);
+          margin-top: 2px;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .c-right { text-align: right; flex-shrink: 0; }
+        .c-amt { font-size: 14px; font-weight: 900; color: var(--cocoa); }
+        .c-pay { font-size: 10px; font-weight: 800; color: var(--cocoa-muted); }
+        .srv-card {
+          background: #FFFFFF;
+          border-radius: 26px;
+          padding: 16px;
+          box-shadow: var(--shadow-soft);
+          border: var(--border-soft);
+        }
+        .srv-stats {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 8px;
+          background: #FAF7F2;
+          border-radius: 18px;
+          padding: 10px;
+          margin-top: 10px;
+          font-size: 11.5px;
+        }
+        .bottom-dock {
+          position: fixed;
+          bottom: 12px;
+          left: 14px;
+          right: 14px;
+          max-width: 560px;
+          margin: 0 auto;
+          background: rgba(255, 255, 255, 0.94);
+          backdrop-filter: blur(20px);
+          border-radius: 30px;
+          padding: 7px 10px;
+          box-shadow: 0 12px 35px rgba(80, 65, 55, 0.14);
+          border: 1.5px solid rgba(255, 255, 255, 0.95);
+          display: grid;
+          grid-template-columns: repeat(4, 1fr);
+          gap: 4px;
+          z-index: 40;
+        }
+        .dock-btn {
+          border: none;
+          background: transparent;
+          border-radius: 22px;
+          padding: 8px 4px;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          gap: 2px;
+          color: var(--cocoa-muted);
+          font-size: 10.5px;
+          font-weight: 800;
+          cursor: pointer;
+          position: relative;
+          transition: background 0.2s, color 0.2s;
+        }
+        .dock-btn.active {
+          background: var(--mint-bg);
+          color: var(--mint-text);
+          font-weight: 900;
+        }
+        .dock-ico { font-size: 18px; line-height: 1.1; }
+        .dock-badge {
+          position: absolute;
+          top: 4px;
+          right: 14%;
+          background: #10B981;
+          color: #FFFFFF;
+          font-size: 9px;
+          font-weight: 900;
+          padding: 1px 6px;
+          border-radius: 999px;
+        }
+        .modal-backdrop {
+          position: fixed;
+          inset: 0;
+          z-index: 60;
+          background: rgba(45, 35, 30, 0.55);
+          backdrop-filter: blur(4px);
+          display: flex;
+          align-items: flex-end;
+          justify-content: center;
+        }
+        .sheet {
+          background: #FDFBF7;
+          width: 100%;
+          max-width: 580px;
+          max-height: 92vh;
+          border-radius: 34px 34px 0 0;
+          display: flex;
+          flex-direction: column;
+          overflow: hidden;
+          animation: slideUp 0.22s ease-out;
+        }
+        @keyframes slideUp {
+          from { transform: translateY(35px); opacity: 0.7; }
+          to { transform: translateY(0); opacity: 1; }
+        }
+        .sheet-grab { width: 44px; height: 5px; border-radius: 999px; background: #DFD6CD; margin: 10px auto 4px; }
+        .sheet-hdr {
+          padding: 8px 18px 12px;
+          border-bottom: 1px solid rgba(130, 110, 95, 0.1);
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+        }
+        .sheet-body {
+          padding: 16px 18px;
+          overflow-y: auto;
+          display: flex;
+          flex-direction: column;
+          gap: 12px;
+        }
+        .sheet-img {
+          width: 100%;
+          border-radius: 20px;
+          border: 1.5px solid #EAE2DA;
+          box-shadow: var(--shadow-card);
+        }
+        .sheet-foot {
+          padding: 12px 16px 18px;
+          background: #FFFFFF;
+          border-top: 1px solid rgba(130, 110, 95, 0.1);
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 10px;
+        }
+        .pdf-btn {
+          border: none;
+          border-radius: 18px;
+          padding: 13px;
+          font-size: 13px;
+          font-weight: 900;
+          cursor: pointer;
+        }
+        .pdf-card-btn { background: #10B981; color: #FFFFFF; box-shadow: 0 6px 16px rgba(16, 185, 129, 0.25); }
+        .pdf-audit-btn { background: var(--cocoa); color: #FFFFFF; }
+        .switch-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+          padding: 12px;
+          background: #FAF7F2;
+          border-radius: 20px;
+        }
+        .toggle-pill {
+          border: none;
+          padding: 7px 14px;
+          border-radius: 999px;
+          font-size: 12px;
+          font-weight: 900;
+          cursor: pointer;
+        }
+        .toggle-pill.on { background: var(--mint-bg); color: var(--mint-text); }
+        .toggle-pill.off { background: var(--rose-bg); color: var(--rose-text); }
+      `}</style>
 
-      {/* Top Glassmorphic Sticky App Bar */}
-      <header className="sticky top-0 z-30 bg-[#064E3B]/95 backdrop-blur-xl text-white px-4 pt-3.5 pb-3 shadow-lg shadow-emerald-950/15 border-b border-white/10">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center justify-center w-7 h-7 rounded-xl bg-emerald-500/25 border border-emerald-400/30 text-sm">
-                🌾
-              </span>
-              <h1 className="text-[15px] font-black tracking-tight truncate">
-                Farmer Card Admin
-              </h1>
+      {!adminKey ? (
+        <section className="login-screen">
+          <div className="login-card">
+            <div className="mascot-wrap">
+              <svg width="46" height="46" viewBox="0 0 64 64" fill="none">
+                <circle cx="32" cy="34" r="22" fill="#FFFFFF" stroke="#10B981" strokeWidth="3" />
+                <path d="M32 12C27 12 23 16 23 21C27 21 31 18 32 12Z" fill="#34D399" />
+                <path d="M32 12C37 12 41 16 41 21C37 21 33 18 32 12Z" fill="#FBBF24" />
+                <circle cx="25" cy="33" r="2.6" fill="#3D342F" />
+                <circle cx="39" cy="33" r="2.6" fill="#3D342F" />
+                <ellipse cx="21" cy="37" rx="3" ry="1.8" fill="#FDA4AF" />
+                <ellipse cx="43" cy="37" rx="3" ry="1.8" fill="#FDA4AF" />
+                <path d="M27 39C29 42 35 42 37 39" stroke="#3D342F" strokeWidth="2.5" strokeLinecap="round" />
+              </svg>
             </div>
-            <div className="flex items-center gap-2 mt-1 text-[11px] text-emerald-100/90">
-              <span className="inline-flex items-center gap-1">
-                <span
-                  className={`w-2 h-2 rounded-full ${
-                    loading
-                      ? 'bg-amber-400 animate-ping'
-                      : onlineServerCount > 0
-                        ? 'bg-emerald-400 animate-pulse'
-                        : 'bg-red-400'
-                  }`}
+            <h1 className="login-title">Farmer Card Studio ✨</h1>
+            <p className="login-sub">Sign in with your Mobile Number &amp; Password</p>
+
+            {loginError && <div className="err-pill">⚠️ {loginError}</div>}
+
+            <form onSubmit={handleLoginSubmit}>
+              <div style={{ marginBottom: 13 }}>
+                <label className="field-lbl">📱 Mobile Number</label>
+                <input
+                  className="input-box"
+                  type="tel"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="Enter registered mobile number"
+                  autoComplete="username"
+                  required
                 />
-                {loading
-                  ? 'Syncing latest...'
-                  : lastSyncedAt
-                    ? `Synced ${lastSyncedAt}`
-                    : 'Ready'}
-              </span>
-              <span className="text-emerald-300/60">•</span>
-              <button
-                onClick={() => setActiveTab('servers')}
-                className="underline decoration-emerald-400/50 underline-offset-2 font-semibold"
-              >
-                {onlineServerCount}/{nodeHealthList.length} Backends OK
+              </div>
+              <div style={{ marginBottom: 18 }}>
+                <label className="field-lbl">🔐 Password</label>
+                <div className="pwd-wrap">
+                  <input
+                    className="input-box"
+                    type={showPwd ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Enter your password"
+                    autoComplete="current-password"
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="pwd-toggle"
+                    onClick={() => setShowPwd((v) => !v)}
+                  >
+                    {showPwd ? 'Hide' : 'Show'}
+                  </button>
+                </div>
+              </div>
+              <button type="submit" className="btn-cute-primary" disabled={loginBusy}>
+                {loginBusy ? 'Checking & Waking Server... ✨' : 'Unlock My Dashboard 🌿'}
               </button>
-            </div>
+            </form>
+            <p style={{ textAlign: 'center', fontSize: 11, fontWeight: 700, color: '#9C8F87', margin: '14px 0 0' }}>
+              Fast Sync Dashboard • Zero heavy load on Azure Primary
+            </p>
           </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              onClick={() => refreshEverything(selectedDate, adminKey)}
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 active:scale-95 transition text-xs font-bold border border-white/15"
-              title="Refresh Latest Records & Servers"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>Refresh</span>
-            </button>
-            <button
-              onClick={handleLogout}
-              className="p-2 rounded-xl bg-black/20 hover:bg-black/35 active:scale-95 transition border border-white/10"
-              title="Lock App"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-
-        {/* Date Pill Strip */}
-        {(activeTab === 'overview' || activeTab === 'cards') && (
-          <div className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
-            <button
-              onClick={() => setSelectedDate(getTodayIST())}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-extrabold whitespace-nowrap transition ${
-                selectedDate === getTodayIST()
-                  ? 'bg-white text-emerald-950 shadow-sm'
-                  : 'bg-white/10 text-emerald-100 hover:bg-white/20'
-              }`}
-            >
-              Today
-            </button>
-            <button
-              onClick={() => setSelectedDate(getYesterdayIST())}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-extrabold whitespace-nowrap transition ${
-                selectedDate === getYesterdayIST()
-                  ? 'bg-white text-emerald-950 shadow-sm'
-                  : 'bg-white/10 text-emerald-100 hover:bg-white/20'
-              }`}
-            >
-              Yesterday
-            </button>
-            <input
-              type="date"
-              value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
-              className="px-2.5 py-1 rounded-full bg-white/10 text-white text-xs font-bold border border-white/15 focus:outline-none"
-            />
-            <a
-              href={`${activeServer}/api/admin/export_daily_pdf?date=${encodeURIComponent(selectedDate)}&key=${encodeURIComponent(adminKey)}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="ml-auto inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black shadow-sm whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>All PDF</span>
-            </a>
-          </div>
-        )}
-      </header>
-
-      <main className="p-3.5 space-y-3.5">
-        {errorMsg && (
-          <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-xs font-semibold text-red-800 flex items-center justify-between gap-2">
-            <span>⚠️ {errorMsg}</span>
-            <button
-              onClick={() => refreshEverything(selectedDate, adminKey)}
-              className="px-2.5 py-1 rounded-lg bg-red-600 text-white font-bold"
-            >
-              Retry
-            </button>
-          </div>
-        )}
-
-        {/* ==================== TAB 1: OVERVIEW (BENTO ANALYTICS) ==================== */}
-        {activeTab === 'overview' && (
-          <>
-            {/* Hero Sales & Card Progress Bento Card */}
-            <section className="rounded-3xl bg-gradient-to-br from-[#064E3B] via-[#065F46] to-[#047857] text-white p-5 shadow-xl shadow-emerald-950/15 relative overflow-hidden">
-              <div className="absolute -right-10 -top-10 w-36 h-36 rounded-full bg-emerald-400/15 blur-2xl pointer-events-none" />
-              <div className="flex items-start justify-between gap-3">
+        </section>
+      ) : (
+        <div className="studio-shell">
+          <header className="app-header">
+            <div className="hdr-top">
+              <div className="greet-row">
+                <div className="avatar-cute">🌾</div>
                 <div>
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 text-[11px] font-bold text-emerald-100 border border-white/10">
-                    <TrendingUp className="w-3 h-3 text-emerald-300" />
-                    <span>Sales • {report?.date || selectedDate}</span>
-                  </div>
-                  <div className="mt-2.5 text-4xl font-black tracking-tight tabular-nums">
-                    ₹{stats ? Math.round(stats.total_amount_inr).toLocaleString('en-IN') : '0'}
-                  </div>
-                  <p className="text-xs text-emerald-100/90 mt-1 font-medium tabular-nums">
-                    {stats?.total_paid || 0} Total Paid Orders •{' '}
-                    {(stats?.total_paid || 0) - (stats?.book_count || 0)} Cards •{' '}
-                    {stats?.book_count || 0} Books
-                  </p>
-                </div>
-                <button
-                  onClick={() => setActiveTab('cards')}
-                  className="px-3 py-2 rounded-2xl bg-white text-emerald-950 text-xs font-black shadow-md active:scale-95 transition flex items-center gap-1 shrink-0"
-                >
-                  <span>View List</span>
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              {/* Multi-Segment Quality Progress Bar */}
-              <div className="mt-5 space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] font-bold text-emerald-100/90">
-                  <span>Card Quality Breakdown</span>
-                  <span className="tabular-nums">
-                    {okPct}% Valid • {noPhotoPct}% No Photo • {faultyPct}% Faulty
-                  </span>
-                </div>
-                <div className="w-full h-2.5 rounded-full bg-black/25 overflow-hidden flex">
-                  <div
-                    className="bg-emerald-400 h-full transition-all"
-                    style={{ width: `${okPct}%` }}
-                  />
-                  <div
-                    className="bg-amber-400 h-full transition-all"
-                    style={{ width: `${noPhotoPct}%` }}
-                  />
-                  <div
-                    className="bg-rose-400 h-full transition-all"
-                    style={{ width: `${faultyPct}%` }}
-                  />
-                </div>
-              </div>
-            </section>
-
-            {/* 2x2 Secondary Bento KPI Tiles */}
-            {stats && (
-              <section className="grid grid-cols-2 gap-2.5">
-                <button
-                  onClick={() => {
-                    setFilterTab('OK');
-                    setActiveTab('cards');
-                  }}
-                  className="text-left bg-white rounded-2xl p-3.5 border border-slate-200/70 shadow-sm hover:border-emerald-300 transition active:scale-[0.98]"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-                      Valid OK Cards
-                    </span>
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  </div>
-                  <div className="text-2xl font-black text-slate-900 mt-1 tabular-nums">
-                    {stats.ok_count}
-                  </div>
-                  <div className="text-[11px] font-semibold text-emerald-700 mt-0.5">
-                    Ready &amp; Photo verified
-                  </div>
-                </button>
-
-                <button
-                  onClick={() => {
-                    setFilterTab('ISSUES');
-                    setActiveTab('cards');
-                  }}
-                  className="text-left bg-white rounded-2xl p-3.5 border border-slate-200/70 shadow-sm hover:border-amber-300 transition active:scale-[0.98]"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-                      No Photo / Issues
-                    </span>
-                    <Camera className="w-4 h-4 text-amber-600" />
-                  </div>
-                  <div className="text-2xl font-black text-amber-700 mt-1 tabular-nums">
-                    {stats.no_photo_count}{' '}
-                    <span className="text-sm font-bold text-rose-600">
-                      (+{stats.faulty_count} faulty)
-                    </span>
-                  </div>
-                  <div className="text-[11px] font-semibold text-slate-500 mt-0.5">
-                    Tap to inspect &amp; verify
-                  </div>
-                </button>
-
-                <button
-                  onClick={() => setActiveTab('servers')}
-                  className="text-left bg-white rounded-2xl p-3.5 border border-slate-200/70 shadow-sm hover:border-emerald-300 transition active:scale-[0.98]"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-                      Backend Errors
-                    </span>
-                    <Activity
-                      className={`w-4 h-4 ${
-                        stats.backend_error_count > 0 ? 'text-rose-600' : 'text-emerald-600'
+                  <h1 className="hdr-title">Hey Garry ✨</h1>
+                  <div className="sync-line">
+                    <span
+                      className={`dot-pulse ${
+                        syncState === 'syncing' ? 'syncing' : syncState === 'err' ? 'err' : ''
                       }`}
                     />
+                    <span>{syncLabel}</span>
                   </div>
-                  <div
-                    className={`text-2xl font-black mt-1 tabular-nums ${
-                      stats.backend_error_count > 0 ? 'text-rose-600' : 'text-emerald-700'
-                    }`}
-                  >
-                    {stats.backend_error_count}
-                  </div>
-                  <div className="text-[11px] font-semibold text-slate-500 mt-0.5">
-                    {stats.backend_error_count === 0
-                      ? 'System running smoothly'
-                      : 'Needs code attention'}
-                  </div>
+                </div>
+              </div>
+              <div className="hdr-actions">
+                <button className="pill-btn mint" type="button" onClick={refreshAll}>
+                  <span className={syncing ? 'spin' : ''}>↻</span>
+                  <span>Refresh</span>
                 </button>
+                <button className="pill-btn" type="button" title="Logout" onClick={handleLogout}>
+                  🔒
+                </button>
+              </div>
+            </div>
 
+            {(activeTab === 'overview' || activeTab === 'cards') && (
+              <div className="date-strip">
                 <button
-                  onClick={() => {
-                    setFilterTab('BOOK');
-                    setActiveTab('cards');
+                  className={`chip ${selectedDate === getTodayIST() ? 'active' : ''}`}
+                  type="button"
+                  onClick={() => setSelectedDate(getTodayIST())}
+                >
+                  Today
+                </button>
+                <button
+                  className={`chip ${selectedDate === getYesterdayIST() ? 'active' : ''}`}
+                  type="button"
+                  onClick={() => setSelectedDate(getYesterdayIST())}
+                >
+                  Yesterday
+                </button>
+                <input
+                  className="chip-date-input"
+                  type="date"
+                  value={selectedDate}
+                  onChange={(e) => {
+                    if (e.target.value) setSelectedDate(e.target.value);
                   }}
-                  className="text-left bg-white rounded-2xl p-3.5 border border-slate-200/70 shadow-sm hover:border-blue-300 transition active:scale-[0.98]"
+                />
+                <button
+                  className="chip-all-pdf"
+                  type="button"
+                  onClick={() =>
+                    triggerPdfDownload(
+                      `${RENDER2_BULK_PDF_BACKEND}/api/admin/export_daily_pdf?date=${encodeURIComponent(
+                        selectedDate
+                      )}&key=${encodeURIComponent(adminKey)}`
+                    )
+                  }
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-                      Website Books
-                    </span>
-                    <BookOpen className="w-4 h-4 text-blue-600" />
-                  </div>
-                  <div className="text-2xl font-black text-blue-700 mt-1 tabular-nums">
-                    {stats.book_count}
-                  </div>
-                  <div className="text-[11px] font-semibold text-slate-500 mt-0.5">
-                    Manual handbook orders
-                  </div>
+                  ⬇️ All PDF
                 </button>
-              </section>
+              </div>
             )}
+          </header>
 
-            {/* Hourly Sales Pulse Chart + Backend Live Strip */}
-            <section className="bg-white rounded-2xl p-4 border border-slate-200/70 shadow-sm space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-xs font-extrabold text-slate-800 uppercase tracking-wider">
-                    Hourly Activity (6 AM – 10 PM IST)
-                  </h2>
-                  <p className="text-[11px] text-slate-500">Live volume curve for {selectedDate}</p>
-                </div>
-                <Sparkles className="w-4 h-4 text-emerald-600" />
-              </div>
+          <main className="main-wrap">
+            {bannerErr && <div className="err-pill">⚠️ {bannerErr}</div>}
 
-              <div className="flex items-end gap-1 h-16 pt-2">
-                {hourlyBuckets.bars.map((val, idx) => {
-                  const pct = Math.max(8, Math.round((val / hourlyBuckets.max) * 100));
-                  return (
-                    <div
-                      key={idx}
-                      className="flex-1 flex flex-col items-center justify-end h-full group"
-                      title={`${idx + 6}:00 — ${val} orders`}
-                    >
-                      <div
-                        className={`w-full rounded-t-md transition-all ${
-                          val > 0 ? 'bg-emerald-600' : 'bg-slate-100'
-                        }`}
-                        style={{ height: `${val > 0 ? pct : 10}%` }}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="flex justify-between text-[10px] font-bold text-slate-400">
-                <span>6 AM</span>
-                <span>12 PM</span>
-                <span>6 PM</span>
-                <span>10 PM</span>
-              </div>
-            </section>
-
-            {/* Live Backend Quick Status Card */}
-            <section className="bg-white rounded-2xl p-4 border border-slate-200/70 shadow-sm space-y-2.5">
-              <div className="flex items-center justify-between">
-                <h2 className="text-xs font-extrabold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
-                  <Server className="w-3.5 h-3.5 text-emerald-700" />
-                  <span>Live Backend Health</span>
-                </h2>
-                <button
-                  onClick={checkAllBackends}
-                  disabled={checkingServers}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold"
-                >
-                  <RefreshCw className={`w-3 h-3 ${checkingServers ? 'animate-spin' : ''}`} />
-                  <span>Ping All</span>
-                </button>
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                {nodeHealthList.map((n) => (
-                  <button
-                    key={n.id}
-                    onClick={() => setActiveTab('servers')}
-                    className={`p-2.5 rounded-xl border text-left transition ${
-                      n.status === 'online'
-                        ? 'bg-emerald-50/70 border-emerald-200'
-                        : n.status === 'checking'
-                          ? 'bg-slate-50 border-slate-200'
-                          : 'bg-rose-50 border-rose-200'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span
-                        className={`w-2 h-2 rounded-full ${
-                          n.status === 'online'
-                            ? 'bg-emerald-500'
-                            : n.status === 'checking'
-                              ? 'bg-amber-400 animate-pulse'
-                              : 'bg-rose-500'
-                        }`}
-                      />
-                      <span className="text-[10px] font-bold text-slate-500 tabular-nums">
-                        {n.latencyMs ? `${n.latencyMs}ms` : n.status}
-                      </span>
-                    </div>
-                    <div className="text-[11px] font-extrabold text-slate-900 mt-1 truncate">
-                      {n.name}
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </section>
-
-            {/* Recent Cards Preview */}
-            <section className="space-y-2">
-              <div className="flex items-center justify-between px-1">
-                <h2 className="text-xs font-extrabold text-slate-800 uppercase tracking-wider">
-                  Recent Activity ({report?.cards?.length || 0})
-                </h2>
-                <button
-                  onClick={() => setActiveTab('cards')}
-                  className="text-xs font-bold text-emerald-700 flex items-center gap-0.5"
-                >
-                  <span>See all</span>
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <div className="space-y-2">
-                {(report?.cards || []).slice(0, 6).map((c, idx) => (
-                  <CardListRow
-                    key={c.session_id || c.order_id || idx}
-                    card={c}
-                    onSelect={() => openInspector(c)}
-                  />
-                ))}
-                {!loading && (!report?.cards || report.cards.length === 0) && (
-                  <div className="text-center py-8 bg-white rounded-2xl border border-slate-200 text-xs text-slate-500 font-semibold">
-                    No paid orders found for {selectedDate}.
-                  </div>
-                )}
-              </div>
-            </section>
-          </>
-        )}
-
-        {/* ==================== TAB 2: FULL SEARCHABLE CARDS LEDGER ==================== */}
-        {activeTab === 'cards' && (
-          <section className="space-y-3">
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search Farmer Name, ID, Aadhaar last 4, Phone..."
-                className="w-full pl-10 pr-4 py-3 rounded-2xl bg-white border border-slate-200/80 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-emerald-600"
-              />
-            </div>
-
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-              {(
-                [
-                  { id: 'ALL', label: `All (${report?.cards?.length || 0})` },
-                  { id: 'ISSUES', label: `Issues (${issueTotal})` },
-                  { id: 'OK', label: `OK (${stats?.ok_count || 0})` },
-                  { id: 'BOOK', label: `Books (${stats?.book_count || 0})` },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  onClick={() => setFilterTab(tab.id)}
-                  className={`px-3.5 py-2 rounded-full text-xs font-extrabold whitespace-nowrap transition ${
-                    filterTab === tab.id
-                      ? 'bg-emerald-800 text-white shadow-sm'
-                      : 'bg-white text-slate-700 border border-slate-200'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="space-y-2">
-              {loading && (!report?.cards || report.cards.length === 0) ? (
-                <div className="text-center py-12 text-slate-500 text-sm font-medium">
-                  Fetching live Cashfree + Server records...
-                </div>
-              ) : filteredCards.length === 0 ? (
-                <div className="text-center py-12 bg-white rounded-2xl border border-slate-200 text-slate-500 text-sm font-semibold">
-                  No cards match your filter for {selectedDate}.
-                </div>
-              ) : (
-                filteredCards.map((c, idx) => (
-                  <CardListRow
-                    key={c.session_id || c.order_id || idx}
-                    card={c}
-                    onSelect={() => openInspector(c)}
-                  />
-                ))
-              )}
-            </div>
-          </section>
-        )}
-
-        {/* ==================== TAB 3: LIVE SERVERS & SYSTEM DIAGNOSTICS ==================== */}
-        {activeTab === 'servers' && (
-          <section className="space-y-3.5">
-            <div className="bg-gradient-to-br from-slate-900 to-slate-800 text-white rounded-3xl p-5 shadow-lg space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-base font-black">Backend Cloud Monitor</h2>
-                  <p className="text-xs text-slate-300 mt-0.5">
-                    Check server status or wake sleeping Render/Azure nodes immediately.
-                  </p>
-                </div>
-                {onlineServerCount === nodeHealthList.length ? (
-                  <Wifi className="w-6 h-6 text-emerald-400" />
-                ) : (
-                  <WifiOff className="w-6 h-6 text-amber-400" />
-                )}
-              </div>
-              <button
-                onClick={() => refreshEverything(selectedDate, adminKey)}
-                disabled={checkingServers}
-                className="w-full py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center justify-center gap-2 transition active:scale-[0.98]"
-              >
-                <Zap className="w-4 h-4" />
-                <span>
-                  {checkingServers
-                    ? 'Pinging All Backends...'
-                    : 'Wake & Refresh All 3 Backends Now'}
-                </span>
-              </button>
-            </div>
-
-            <div className="space-y-2.5">
-              {nodeHealthList.map((n) => (
-                <div
-                  key={n.id}
-                  className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm space-y-3"
-                >
-                  <div className="flex items-start justify-between gap-2">
+            {activeTab === 'overview' && (
+              <section>
+                <div className="hero-card">
+                  <div className="hero-top">
                     <div>
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`w-2.5 h-2.5 rounded-full ${
-                            n.status === 'online'
-                              ? 'bg-emerald-500'
-                              : n.status === 'checking'
-                                ? 'bg-amber-400 animate-ping'
-                                : 'bg-rose-500'
-                          }`}
-                        />
-                        <h3 className="text-sm font-black text-slate-900">{n.name}</h3>
-                        {activeServer === n.url && (
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black">
-                            ACTIVE
-                          </span>
-                        )}
+                      <span className="hero-tag">
+                        🌿 Today’s Live Sales • <span>{report?.date || selectedDate}</span>
+                      </span>
+                      <div className="hero-amount tabular">
+                        ₹{Math.round(stats?.total_amount_inr || 0).toLocaleString('en-IN')}
                       </div>
-                      <p className="text-[11px] text-slate-500 mt-0.5">{n.role}</p>
+                      <div className="hero-sub tabular">
+                        {stats?.total_paid || 0} Paid Orders • {cardOnly} Cards • {stats?.book_count || 0} Books
+                      </div>
                     </div>
                     <button
-                      onClick={() => wakeSingleNode(n)}
-                      className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1 active:scale-95 transition"
+                      className="hero-go-btn"
+                      type="button"
+                      onClick={() => switchTab('cards')}
                     >
-                      <RefreshCw
-                        className={`w-3 h-3 ${n.status === 'checking' ? 'animate-spin' : ''}`}
-                      />
-                      <span>Wake / Ping</span>
+                      Cards →
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 text-[11px] bg-slate-50 rounded-xl p-2.5">
-                    <div>
-                      <div className="text-slate-400 font-semibold">Latency</div>
-                      <div className="font-extrabold text-slate-800 tabular-nums">
-                        {n.latencyMs !== null ? `${n.latencyMs} ms` : n.errorText || 'Checking'}
-                      </div>
+                  <div className="prog-wrap">
+                    <div className="prog-labels">
+                      <span>Card Quality Health</span>
+                      <span className="tabular">
+                        {okPct}% Valid • {npPct + flPct}% Issues
+                      </span>
                     </div>
-                    <div>
-                      <div className="text-slate-400 font-semibold">Cashfree</div>
-                      <div
-                        className={`font-extrabold ${
-                          n.cashfreeEnabled ? 'text-emerald-700' : 'text-rose-600'
-                        }`}
-                      >
-                        {n.cashfreeEnabled === undefined ? '...' : n.cashfreeEnabled ? 'ON' : 'OFF'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-slate-400 font-semibold">Fonts &amp; PNG</div>
-                      <div
-                        className={`font-extrabold ${
-                          n.templatesOk && n.harfbuzzEnabled
-                            ? 'text-emerald-700'
-                            : 'text-amber-600'
-                        }`}
-                      >
-                        {n.templatesOk === undefined
-                          ? '...'
-                          : n.templatesOk && n.harfbuzzEnabled
-                            ? 'OK'
-                            : 'Check'}
-                      </div>
+                    <div className="prog-track">
+                      <div className="prog-ok" style={{ width: `${okPct}%` }} />
+                      <div className="prog-np" style={{ width: `${npPct}%` }} />
+                      <div className="prog-fl" style={{ width: `${flPct}%` }} />
                     </div>
                   </div>
                 </div>
-              ))}
-            </div>
 
-            {/* Security Bypass / Tamper Attempts Log */}
-            <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm space-y-2.5">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
-                  <ShieldAlert className="w-4 h-4 text-rose-600" />
-                  <span>Recent Security Events</span>
-                </h3>
-                <button
-                  onClick={() => loadSecurityAlerts(adminKey)}
-                  className="text-xs font-bold text-emerald-700"
-                >
-                  Reload
-                </button>
-              </div>
-              {securityAlerts.length === 0 ? (
-                <p className="text-xs text-slate-500">No recent tamper or bypass attempts logged.</p>
-              ) : (
-                <div className="space-y-2 max-h-60 overflow-y-auto">
-                  {securityAlerts.map((a) => (
-                    <div
-                      key={a.id}
-                      className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-[11px]"
-                    >
-                      <div className="flex items-center justify-between font-bold text-slate-800">
-                        <span>{a.event_type}</span>
-                        <span className="text-slate-400 font-normal">{a.created_at}</span>
-                      </div>
-                      <div className="text-slate-600 mt-0.5 line-clamp-2">{a.details}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </section>
-        )}
-
-        {/* ==================== TAB 4: ALERTS & 8 PM DAILY NOTIFICATION ==================== */}
-        {activeTab === 'alerts' && (
-          <section className="space-y-3.5">
-            {report ? (
-              <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm space-y-4">
-                <div className="flex items-center gap-3">
-                  <div className="w-11 h-11 rounded-2xl bg-emerald-100 text-emerald-800 flex items-center justify-center">
-                    <Bell className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h2 className="text-sm font-black text-slate-900">
-                      Daily 8:00 PM IST Report Alerts
-                    </h2>
-                    <p className="text-xs text-slate-500">
-                      Target Mobile Number: <strong>{report.notify_phone}</strong>
-                    </p>
-                  </div>
-                </div>
-
-                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/70 space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-500 font-semibold">Mobile Push App (ntfy)</span>
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-extrabold">
-                      Ready Free
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-500 font-semibold">SMS to {report.notify_phone}</span>
-                    <span
-                      className={`px-2 py-0.5 rounded-full font-extrabold ${
-                        report.sms_configured
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'bg-amber-100 text-amber-800'
-                      }`}
-                    >
-                      {report.sms_configured ? 'Fast2SMS Active' : 'Needs Fast2SMS Key'}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-500 font-semibold">Secret Push Topic</span>
-                    <code className="text-[11px] font-bold text-slate-700">{report.ntfy_topic}</code>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <a
-                    href={report.ntfy_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-2xl bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-extrabold border border-emerald-200 transition"
-                  >
-                    <Smartphone className="w-4 h-4" />
-                    <span>Open Mobile Push Channel</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
+                <div className="bento-grid" style={{ marginTop: 13 }}>
                   <button
-                    onClick={triggerTestNotification}
-                    disabled={sendingNotify}
-                    className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-2xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold shadow-md transition active:scale-[0.98] disabled:opacity-60"
+                    className="bento-tile bento-mint"
+                    type="button"
+                    onClick={() => jumpToFilter('OK')}
                   >
-                    <Bell className="w-4 h-4" />
-                    <span>{sendingNotify ? 'Sending...' : 'Send Report Alert Now'}</span>
+                    <div className="bento-icon">✅</div>
+                    <div className="bento-label">Valid OK Cards</div>
+                    <div className="bento-val tabular">{stats?.ok_count || 0}</div>
+                    <div className="bento-foot" style={{ color: 'var(--mint-text)' }}>
+                      Photo &amp; Land Verified
+                    </div>
+                  </button>
+
+                  <button
+                    className="bento-tile bento-butter"
+                    type="button"
+                    onClick={() => jumpToFilter('ISSUES')}
+                  >
+                    <div className="bento-icon">📸</div>
+                    <div className="bento-label">No Photo / Faulty</div>
+                    <div className="bento-val tabular">{issTotal}</div>
+                    <div className="bento-foot" style={{ color: 'var(--butter-text)' }}>
+                      Tap to Inspect Card
+                    </div>
+                  </button>
+
+                  <button
+                    className="bento-tile bento-rose"
+                    type="button"
+                    onClick={() => switchTab('servers')}
+                  >
+                    <div className="bento-icon">🩺</div>
+                    <div className="bento-label">Backend Errors</div>
+                    <div className="bento-val tabular">{stats?.backend_error_count || 0}</div>
+                    <div className="bento-foot" style={{ color: 'var(--mint-text)' }}>
+                      {(stats?.backend_error_count || 0) > 0 ? 'Needs Code Check' : 'System Healthy'}
+                    </div>
+                  </button>
+
+                  <button
+                    className="bento-tile bento-sky"
+                    type="button"
+                    onClick={() => jumpToFilter('BOOK')}
+                  >
+                    <div className="bento-icon">📖</div>
+                    <div className="bento-label">Website Books</div>
+                    <div className="bento-val tabular">{stats?.book_count || 0}</div>
+                    <div className="bento-foot" style={{ color: 'var(--sky-text)' }}>
+                      Handbook Orders
+                    </div>
                   </button>
                 </div>
 
-                {notifyStatus && (
-                  <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-900">
-                    {notifyStatus}
+                <button
+                  className="cozy-card"
+                  type="button"
+                  onClick={() => jumpToFilter('ATTEMPTS')}
+                  style={{
+                    width: '100%',
+                    marginTop: 13,
+                    textAlign: 'left',
+                    background: 'linear-gradient(135deg, #FFF1F2 0%, #FFFBEB 100%)',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 900, color: 'var(--rose-text)' }}>
+                      🛑 Stopped / Unpaid Attempts
+                    </div>
+                    <div style={{ fontSize: 11.5, fontWeight: 800, color: 'var(--cocoa)', marginTop: 2 }}>
+                      {stats?.blocked_count || 0} Blocked • {stats?.warning_count || 0} Warned •{' '}
+                      {stats?.abandoned_count || 0} Unpaid Drops
+                    </div>
                   </div>
-                )}
+                  <span className="pill-btn" style={{ fontSize: 11 }}>
+                    View →
+                  </span>
+                </button>
 
-                <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200/70 text-[11px] text-amber-950 space-y-1">
-                  <div className="font-extrabold flex items-center gap-1.5">
-                    <Clock className="w-3.5 h-3.5" />
-                    <span>How Daily Lock-Screen Alerts Work</span>
-                  </div>
-                  <p>
-                    Install the free <strong>ntfy</strong> app on Android/iPhone and subscribe to topic{' '}
-                    <code className="font-bold">{report.ntfy_topic}</code>. Every evening at 8:00 PM IST,
-                    you receive a lock-screen summary with today&apos;s count, revenue &amp; errors. Tapping the
-                    notification opens this app directly.
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <div className="bg-white rounded-2xl p-6 text-center text-xs text-slate-500">
-                Loading notification settings...
-              </div>
-            )}
-          </section>
-        )}
-      </main>
-
-      {/* Bottom Native Mobile Tab Navigation */}
-      <nav className="fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-xl border-t border-slate-200/80 shadow-[0_-4px_20px_rgba(0,0,0,0.05)]">
-        <div className="max-w-2xl mx-auto grid grid-cols-4 h-16 px-2">
-          {(
-            [
-              { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-              { id: 'cards', label: 'Cards', icon: CreditCard, badge: report?.cards?.length },
-              {
-                id: 'servers',
-                label: 'Servers',
-                icon: Server,
-                dot: onlineServerCount === nodeHealthList.length ? 'ok' : 'warn',
-              },
-              { id: 'alerts', label: '8PM Alert', icon: Bell },
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => setActiveTab(item.id)}
-                className={`flex flex-col items-center justify-center gap-1 relative transition ${
-                  active ? 'text-emerald-800' : 'text-slate-400 hover:text-slate-600'
-                }`}
-              >
-                <div className="relative">
-                  <Icon className={`w-5 h-5 ${active ? 'stroke-[2.5]' : 'stroke-2'}`} />
-                  {'badge' in item && typeof item.badge === 'number' && item.badge > 0 && (
-                    <span className="absolute -top-1.5 -right-3 px-1.5 py-0.2 rounded-full bg-emerald-700 text-white text-[9px] font-black leading-tight">
-                      {item.badge}
+                <div className="cozy-card" style={{ marginTop: 13 }}>
+                  <div className="sec-head">
+                    <h2 className="sec-title">📊 Hourly Activity (6 AM – 10 PM IST)</h2>
+                    <span style={{ fontSize: 11, fontWeight: 800, color: 'var(--cocoa-muted)' }}>
+                      Live Curve
                     </span>
-                  )}
-                  {'dot' in item && (
-                    <span
-                      className={`absolute -top-0.5 -right-1.5 w-2 h-2 rounded-full ${
-                        item.dot === 'ok' ? 'bg-emerald-500' : 'bg-amber-500'
-                      }`}
-                    />
-                  )}
-                </div>
-                <span className={`text-[10px] ${active ? 'font-black' : 'font-semibold'}`}>
-                  {item.label}
-                </span>
-                {active && (
-                  <span className="w-5 h-1 rounded-full bg-emerald-700 absolute bottom-0.5" />
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </nav>
-
-      {/* Slide-Up Card Front/Back Inspector & PDF Modal */}
-      {inspectOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white w-full max-w-2xl max-h-[92vh] rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden">
-            <div className="pt-2 pb-1 flex justify-center sm:hidden">
-              <div className="w-10 h-1.5 rounded-full bg-slate-300" />
-            </div>
-            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
-              <div>
-                <h2 className="text-sm font-black text-slate-900">
-                  {inspectData?.card?.farmer_name || 'Loading Card Details...'}
-                </h2>
-                <p className="text-[11px] text-slate-500">
-                  {inspectData?.card?.farmer_id || ''} • {inspectData?.card?.order_id || ''}
-                </p>
-              </div>
-              <button
-                onClick={() => setInspectOpen(false)}
-                className="p-2 rounded-xl bg-slate-200/80 hover:bg-slate-300 text-slate-700"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-4 overflow-y-auto space-y-4">
-              {inspectLoading && (
-                <div className="py-12 text-center text-sm font-semibold text-slate-500">
-                  Rendering live Front &amp; Back card preview from backend...
-                </div>
-              )}
-
-              {inspectError && (
-                <div className="p-3 rounded-2xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700">
-                  {inspectError}
-                </div>
-              )}
-
-              {inspectData && (
-                <>
-                  <div
-                    className={`p-3 rounded-2xl border text-xs ${
-                      inspectData.card.health_status === 'OK'
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                        : inspectData.card.health_status === 'NO_PHOTO'
-                          ? 'bg-amber-50 border-amber-200 text-amber-900'
-                          : 'bg-red-50 border-red-200 text-red-900'
-                    }`}
-                  >
-                    <div className="font-black">
-                      Status: {inspectData.card.health_status} ({inspectData.card.issue_origin})
-                    </div>
-                    <div className="mt-0.5">
-                      {inspectData.card.issues.length > 0
-                        ? inspectData.card.issues.join(' | ')
-                        : 'All fields, address, land records & farmer photo verified OK.'}
-                    </div>
                   </div>
-
-                  {inspectData.front_image && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div className="space-y-1">
-                        <div className="text-[11px] font-bold text-slate-500 uppercase">
-                          Front Preview
-                        </div>
-                        <img
-                          src={inspectData.front_image}
-                          alt="Farmer Card Front"
-                          className="w-full rounded-2xl border border-slate-200 shadow-sm"
+                  <div className="bars-wrap">
+                    {hourlyBars.map((b) => (
+                      <div key={b.hour} className="bar-col" title={`${b.hour}:00 — ${b.count}`}>
+                        <div
+                          className={`bar-fill ${b.count > 0 ? 'has' : ''}`}
+                          style={{ height: `${b.pct}%` }}
                         />
                       </div>
-                      {inspectData.back_image && (
-                        <div className="space-y-1">
-                          <div className="text-[11px] font-bold text-slate-500 uppercase">
-                            Back Preview
-                          </div>
-                          <img
-                            src={inspectData.back_image}
-                            alt="Farmer Card Back"
-                            className="w-full rounded-2xl border border-slate-200 shadow-sm"
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )}
+                    ))}
+                  </div>
+                  <div className="bar-axis">
+                    <span>6 AM</span>
+                    <span>12 PM</span>
+                    <span>6 PM</span>
+                    <span>10 PM</span>
+                  </div>
+                </div>
 
-                  <div className="bg-slate-50 rounded-2xl p-3.5 border border-slate-200 text-xs space-y-1.5">
-                    <div className="font-extrabold text-slate-800">Server Record Details</div>
-                    <div>
-                      <strong>Aadhaar:</strong> {inspectData.card.aadhaar} |{' '}
-                      <strong>DOB:</strong> {inspectData.card.dob} |{' '}
-                      <strong>Phone:</strong> {inspectData.card.phone}
+                <div className="cozy-card" style={{ marginTop: 13 }}>
+                  <div className="sec-head">
+                    <h2 className="sec-title">☁️ Cloud Servers Status</h2>
+                    <button className="sec-link" type="button" onClick={pingAllServers}>
+                      Ping All ↻
+                    </button>
+                  </div>
+                  <div className="srv-mini-grid">
+                    {serverStates.map((s) => {
+                      const cls =
+                        s.status === 'online' ? 'ok' : s.status === 'checking' ? '' : 'bad';
+                      const msTxt = s.latency !== null ? `${s.latency}ms` : s.status;
+                      const dot =
+                        s.status === 'online' ? '🟢' : s.status === 'checking' ? '🟡' : '🔴';
+                      return (
+                        <button
+                          key={s.id}
+                          className={`srv-mini ${cls}`}
+                          type="button"
+                          onClick={() => switchTab('servers')}
+                        >
+                          <div className="srv-mini-top">
+                            <span>{dot}</span>
+                            <span className="tabular">{msTxt}</span>
+                          </div>
+                          <div className="srv-mini-name">{s.name.split(' (')[0]}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--cocoa-muted)', marginTop: 8 }}>
+                    ⚡ Heavy Bulk All-Cards PDFs stay offloaded on <b>Render Backup 2</b> so{' '}
+                    <b>Azure Primary</b> stays fast for customers.
+                  </div>
+                </div>
+
+                <div style={{ marginTop: 13 }}>
+                  <div className="sec-head">
+                    <h2 className="sec-title">🧾 Recent Cards ({cards.length})</h2>
+                    <button className="sec-link" type="button" onClick={() => switchTab('cards')}>
+                      See All →
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+                    {cards.length === 0 ? (
+                      <div
+                        className="cozy-card"
+                        style={{
+                          textAlign: 'center',
+                          fontSize: 12.5,
+                          fontWeight: 800,
+                          color: 'var(--cocoa-muted)',
+                        }}
+                      >
+                        No paid cards found for {selectedDate} yet 🌱
+                      </div>
+                    ) : (
+                      cards.slice(0, 6).map(renderCardRow)
+                    )}
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {activeTab === 'cards' && (
+              <section>
+                <input
+                  className="search-box"
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="🔍 Search Farmer Name, ID, Aadhaar, Phone..."
+                />
+                <div className="date-strip" style={{ marginTop: 10 }}>
+                  <button
+                    className={`chip ${cardFilter === 'ALL' ? 'active' : ''}`}
+                    type="button"
+                    onClick={() => setCardFilter('ALL')}
+                  >
+                    All ({cards.length})
+                  </button>
+                  <button
+                    className={`chip ${cardFilter === 'ISSUES' ? 'active' : ''}`}
+                    type="button"
+                    onClick={() => setCardFilter('ISSUES')}
+                  >
+                    Issues ({issTotal})
+                  </button>
+                  <button
+                    className={`chip ${cardFilter === 'OK' ? 'active' : ''}`}
+                    type="button"
+                    onClick={() => setCardFilter('OK')}
+                  >
+                    OK ({stats?.ok_count || 0})
+                  </button>
+                  <button
+                    className={`chip ${cardFilter === 'BOOK' ? 'active' : ''}`}
+                    type="button"
+                    onClick={() => setCardFilter('BOOK')}
+                  >
+                    Books ({stats?.book_count || 0})
+                  </button>
+                  <button
+                    className={`chip ${cardFilter === 'ATTEMPTS' ? 'active' : ''}`}
+                    type="button"
+                    onClick={() => setCardFilter('ATTEMPTS')}
+                  >
+                    Stopped ({attempts.length})
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 9, marginTop: 12 }}>
+                  {cardFilter === 'ATTEMPTS' ? (
+                    filteredAttempts.length === 0 ? (
+                      <div
+                        className="cozy-card"
+                        style={{
+                          textAlign: 'center',
+                          fontSize: 12.5,
+                          fontWeight: 800,
+                          color: 'var(--cocoa-muted)',
+                        }}
+                      >
+                        No blocked or unpaid dropped attempts recorded for {selectedDate} ✨
+                      </div>
+                    ) : (
+                      filteredAttempts.map((a, i) => {
+                        const isBlk = a.type === 'BLOCKED';
+                        const isWrn = a.type === 'WARNING';
+                        const bCls = isBlk ? 'b-fl' : isWrn ? 'b-np' : 'b-bk';
+                        const avCls = isBlk ? 'av-fl' : isWrn ? 'av-np' : 'av-bk';
+                        const ico = isBlk ? '🛑' : isWrn ? '⚠️' : '💸';
+                        const tShort = String(a.time_ist || '').slice(11, 16) || '--:--';
+                        return (
+                          <div
+                            key={`${a.farmer_id || i}-${tShort}`}
+                            className="card-item"
+                            style={{ cursor: 'default' }}
+                          >
+                            <div className={`c-avatar ${avCls}`}>{ico}</div>
+                            <div className="c-mid">
+                              <div className="c-row1">
+                                <span className="c-name">{a.farmer_name || 'Unknown'}</span>
+                                <span className={`badge ${bCls}`}>{a.type}</span>
+                              </div>
+                              <div className="c-meta">
+                                ID: {a.farmer_id || '-'} {a.state_code ? `• ${a.state_code}` : ''} •{' '}
+                                {tShort}
+                              </div>
+                              {a.reasons && (
+                                <div
+                                  className="c-issue"
+                                  style={{
+                                    whiteSpace: 'normal',
+                                    color: isBlk ? 'var(--rose-text)' : 'var(--butter-text)',
+                                  }}
+                                >
+                                  {a.reasons}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )
+                  ) : filteredCards.length === 0 ? (
+                    <div
+                      className="cozy-card"
+                      style={{
+                        textAlign: 'center',
+                        fontSize: 12.5,
+                        fontWeight: 800,
+                        color: 'var(--cocoa-muted)',
+                      }}
+                    >
+                      No matching cards for {selectedDate} 🌸
+                    </div>
+                  ) : (
+                    filteredCards.map(renderCardRow)
+                  )}
+                </div>
+              </section>
+            )}
+
+            {activeTab === 'servers' && (
+              <section>
+                <div
+                  className="hero-card"
+                  style={{
+                    background: 'linear-gradient(135deg, #E8F2FF 0%, #F3EFFF 100%)',
+                    marginBottom: 13,
+                  }}
+                >
+                  <h2 style={{ margin: 0, fontSize: 17, fontWeight: 900 }}>
+                    ☁️ Server Health &amp; Wake Control
+                  </h2>
+                  <p style={{ margin: '5px 0 14px', fontSize: 12, fontWeight: 700, color: '#475569' }}>
+                    Heavy Bulk PDFs run strictly on <b>Render Backup 2</b> so Azure customer traffic
+                    never slows down.
+                  </p>
+                  <button
+                    className="btn-cute-primary"
+                    type="button"
+                    disabled={wakingAll}
+                    onClick={handleWakeAll}
+                  >
+                    {wakingAll
+                      ? '⚡ Waking & Checking All Servers...'
+                      : '⚡ Wake & Refresh All 3 Backends'}
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+                  {serverStates.map((s) => {
+                    const dot =
+                      s.status === 'online'
+                        ? '🟢 Online'
+                        : s.status === 'checking'
+                        ? '🟡 Checking...'
+                        : '🔴 Sleeping / Down';
+                    const inf = s.info || {};
+                    return (
+                      <div key={s.id} className="srv-card">
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'flex-start',
+                            gap: 10,
+                          }}
+                        >
+                          <div>
+                            <div style={{ fontSize: 14.5, fontWeight: 900 }}>{s.name}</div>
+                            <div
+                              style={{
+                                fontSize: 11.5,
+                                fontWeight: 700,
+                                color: 'var(--cocoa-muted)',
+                              }}
+                            >
+                              {s.role}
+                            </div>
+                            <div style={{ fontSize: 11, fontWeight: 900, marginTop: 4 }}>{dot}</div>
+                          </div>
+                          <button
+                            className="pill-btn mint"
+                            type="button"
+                            onClick={() => pingSingleNode(s)}
+                          >
+                            ↻ Wake / Ping
+                          </button>
+                        </div>
+                        <div className="srv-stats">
+                          <div>
+                            <div style={{ color: 'var(--cocoa-muted)', fontWeight: 700 }}>
+                              Latency
+                            </div>
+                            <div className="tabular" style={{ fontWeight: 900 }}>
+                              {s.latency !== null ? `${s.latency} ms` : '--'}
+                            </div>
+                          </div>
+                          <div>
+                            <div style={{ color: 'var(--cocoa-muted)', fontWeight: 700 }}>
+                              Cashfree
+                            </div>
+                            <div
+                              style={{
+                                fontWeight: 900,
+                                color: inf.cashfree_enabled ? '#047857' : '#B45309',
+                              }}
+                            >
+                              {inf.cashfree_enabled === undefined
+                                ? '...'
+                                : inf.cashfree_enabled
+                                ? 'Active'
+                                : 'Off'}
+                            </div>
+                          </div>
+                          <div>
+                            <div style={{ color: 'var(--cocoa-muted)', fontWeight: 700 }}>
+                              Fonts/PNG
+                            </div>
+                            <div
+                              style={{
+                                fontWeight: 900,
+                                color:
+                                  inf.harfbuzz_enabled && inf.front_template_present
+                                    ? '#047857'
+                                    : '#B45309',
+                              }}
+                            >
+                              {inf.harfbuzz_enabled === undefined
+                                ? '...'
+                                : inf.harfbuzz_enabled && inf.front_template_present
+                                ? 'Ready'
+                                : 'Check'}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {activeTab === 'alerts' && (
+              <section>
+                <div className="cozy-card" style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <div
+                      className="avatar-cute"
+                      style={{ background: 'linear-gradient(135deg, #FBCFE8, #FDE68A)' }}
+                    >
+                      🔔
                     </div>
                     <div>
-                      <strong>Amount:</strong> ₹{inspectData.card.amount_inr} |{' '}
-                      <strong>Payment:</strong> {inspectData.card.payment_group} |{' '}
-                      <strong>Tx:</strong> {inspectData.card.tx_id}
-                    </div>
-                    <div>
-                      <strong>Address:</strong> {inspectData.card.address}
-                    </div>
-                    <div>
-                      <strong>Land Records:</strong> {inspectData.card.land_count} row(s)
+                      <h2 style={{ margin: 0, fontSize: 15.5, fontWeight: 900 }}>
+                        Live Browser &amp; App Alerts
+                      </h2>
+                      <p
+                        style={{
+                          margin: '2px 0 0',
+                          fontSize: 12,
+                          fontWeight: 700,
+                          color: 'var(--cocoa-muted)',
+                        }}
+                      >
+                        Instant pop-ups in your browser whenever this Studio dashboard is open or
+                        added to Home Screen!
+                      </p>
                     </div>
                   </div>
-                </>
-              )}
-            </div>
 
-            {inspectData && (
-              <div className="p-3.5 border-t border-slate-200 bg-slate-50 grid grid-cols-2 gap-2.5">
-                <a
-                  href={`${inspectServer}/download_card_file?session_id=${encodeURIComponent(inspectData.card.session_id)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-1.5 py-3 rounded-2xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold shadow-sm"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Card PDF</span>
-                </a>
-                <a
-                  href={`${inspectServer}/api/admin/card_audit_pdf?session_id=${encodeURIComponent(inspectData.card.session_id)}&key=${encodeURIComponent(adminKey)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-1.5 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold shadow-sm"
-                >
-                  <FileText className="w-4 h-4" />
-                  <span>Audit Sheet PDF</span>
-                </a>
-              </div>
+                  <div className="switch-row">
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 900 }}>
+                        ⚡ Instant Live Alerts (&lt; 2 sec)
+                      </div>
+                      <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--cocoa-muted)' }}>
+                        Auto-syncs cards &amp; fires instant pop-ups on every new payment
+                      </div>
+                    </div>
+                    <button
+                      className={`toggle-pill ${webNotifsEnabled ? 'on' : 'off'}`}
+                      type="button"
+                      onClick={handleToggleNotifs}
+                    >
+                      {webNotifsEnabled ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+
+                  <button className="btn-cute-primary" type="button" onClick={handleSendTestAlert}>
+                    🔔 Send Test Notification Now
+                  </button>
+
+                  <div
+                    style={{
+                      background: '#E6FAF0',
+                      borderRadius: 18,
+                      padding: 12,
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      color: '#065F46',
+                      lineHeight: 1.45,
+                    }}
+                  >
+                    📲 <b>Add to Phone Home Screen:</b> Tap Chrome/Safari menu ➔ <b>Add to Home
+                    Screen</b> to open Farmer Card Studio directly like a native app!
+                  </div>
+                </div>
+              </section>
             )}
-          </div>
+          </main>
+
+          <nav className="bottom-dock">
+            <button
+              className={`dock-btn ${activeTab === 'overview' ? 'active' : ''}`}
+              type="button"
+              onClick={() => switchTab('overview')}
+            >
+              <span className="dock-ico">🏡</span>
+              <span>Home</span>
+            </button>
+            <button
+              className={`dock-btn ${activeTab === 'cards' ? 'active' : ''}`}
+              type="button"
+              onClick={() => switchTab('cards')}
+            >
+              <span className="dock-ico">🪪</span>
+              <span>Cards</span>
+              {cards.length > 0 && <span className="dock-badge">{cards.length}</span>}
+            </button>
+            <button
+              className={`dock-btn ${activeTab === 'servers' ? 'active' : ''}`}
+              type="button"
+              onClick={() => switchTab('servers')}
+            >
+              <span className="dock-ico">☁️</span>
+              <span>Servers</span>
+            </button>
+            <button
+              className={`dock-btn ${activeTab === 'alerts' ? 'active' : ''}`}
+              type="button"
+              onClick={() => switchTab('alerts')}
+            >
+              <span className="dock-ico">🔔</span>
+              <span>Alerts</span>
+            </button>
+          </nav>
+
+          {inspectOpen && (
+            <div
+              className="modal-backdrop"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setInspectOpen(false);
+              }}
+            >
+              <div className="sheet">
+                <div className="sheet-grab" />
+                <div className="sheet-hdr">
+                  <div>
+                    <h3 style={{ margin: 0, fontSize: 15, fontWeight: 900 }}>
+                      {inspectData?.card.farmer_name ||
+                        inspectLocalCard?.farmer_name ||
+                        'Loading Card...'}
+                    </h3>
+                    <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--cocoa-muted)' }}>
+                      {inspectData
+                        ? `${inspectData.card.farmer_id} • ${inspectData.card.order_id}`
+                        : inspectLocalCard
+                        ? `${inspectLocalCard.farmer_id || '-'} • ${inspectLocalCard.order_id || '-'}`
+                        : 'Fetching preview...'}
+                    </div>
+                  </div>
+                  <button
+                    className="pill-btn"
+                    type="button"
+                    onClick={() => setInspectOpen(false)}
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <div className="sheet-body">
+                  {inspectLoading ? (
+                    <div
+                      style={{
+                        textAlign: 'center',
+                        padding: '32px 12px',
+                        fontSize: 13,
+                        fontWeight: 800,
+                        color: 'var(--cocoa-muted)',
+                      }}
+                    >
+                      Loading card details &amp; preview... ✨
+                    </div>
+                  ) : inspectLocalCard && !inspectLocalCard.session_id ? (
+                    <>
+                      <div
+                        style={{
+                          background: 'var(--sky-bg)',
+                          color: 'var(--sky-text)',
+                          padding: '12px 14px',
+                          borderRadius: 18,
+                          fontSize: 12,
+                          fontWeight: 800,
+                        }}
+                      >
+                        <div style={{ fontWeight: 900, marginBottom: 2 }}>
+                          📖 Website / Cashfree Order
+                        </div>
+                        <div>
+                          Transaction confirmed ({inspectLocalCard.health_status}). No extension
+                          card template needed.
+                        </div>
+                      </div>
+                      <div className="cozy-card" style={{ fontSize: 12.5, lineHeight: 1.6 }}>
+                        <div>
+                          <b>Order ID:</b> {inspectLocalCard.order_id}
+                        </div>
+                        <div>
+                          <b>Amount:</b> ₹{inspectLocalCard.amount_inr} (
+                          {inspectLocalCard.payment_group})
+                        </div>
+                        <div>
+                          <b>Tx ID:</b> {inspectLocalCard.tx_id}
+                        </div>
+                        <div>
+                          <b>Time (IST):</b> {inspectLocalCard.time_ist}
+                        </div>
+                      </div>
+                    </>
+                  ) : inspectError ? (
+                    <>
+                      <div className="err-pill">⚠️ Could not load image preview: {inspectError}</div>
+                      {inspectLocalCard && (
+                        <div className="cozy-card" style={{ fontSize: 12, lineHeight: 1.55 }}>
+                          <div>
+                            <b>Order ID:</b> {inspectLocalCard.order_id}
+                          </div>
+                          <div>
+                            <b>Amount:</b> ₹{inspectLocalCard.amount_inr} (
+                            {inspectLocalCard.payment_group})
+                          </div>
+                          <div>
+                            <b>Tx ID:</b> {inspectLocalCard.tx_id}
+                          </div>
+                          <div>
+                            <b>Address:</b> {inspectLocalCard.address}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    inspectData && (
+                      <>
+                        <div
+                          style={{
+                            background:
+                              inspectData.card.health_status === 'OK'
+                                ? 'var(--mint-bg)'
+                                : inspectData.card.health_status === 'NO_PHOTO'
+                                ? 'var(--butter-bg)'
+                                : 'var(--rose-bg)',
+                            color:
+                              inspectData.card.health_status === 'OK'
+                                ? 'var(--mint-text)'
+                                : inspectData.card.health_status === 'NO_PHOTO'
+                                ? 'var(--butter-text)'
+                                : 'var(--rose-text)',
+                            padding: '12px 14px',
+                            borderRadius: 18,
+                            fontSize: 12,
+                            fontWeight: 800,
+                          }}
+                        >
+                          <div style={{ fontWeight: 900, marginBottom: 2 }}>
+                            Status: {inspectData.card.health_status} ({inspectData.card.issue_origin})
+                          </div>
+                          <div>
+                            {inspectData.card.issues && inspectData.card.issues.length > 0
+                              ? inspectData.card.issues.map((iss, idx) => (
+                                  <div key={idx}>• {iss}</div>
+                                ))
+                              : 'All fields, address, land & farmer photo look great!'}
+                          </div>
+                        </div>
+
+                        {inspectData.front_image && (
+                          <div>
+                            <div
+                              style={{
+                                fontSize: 11,
+                                fontWeight: 900,
+                                color: 'var(--cocoa-muted)',
+                                marginBottom: 5,
+                              }}
+                            >
+                              FRONT PREVIEW
+                            </div>
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img className="sheet-img" src={inspectData.front_image} alt="Card Front" />
+                          </div>
+                        )}
+
+                        {inspectData.back_image && (
+                          <div>
+                            <div
+                              style={{
+                                fontSize: 11,
+                                fontWeight: 900,
+                                color: 'var(--cocoa-muted)',
+                                marginBottom: 5,
+                              }}
+                            >
+                              BACK PREVIEW
+                            </div>
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img className="sheet-img" src={inspectData.back_image} alt="Card Back" />
+                          </div>
+                        )}
+
+                        <div className="cozy-card" style={{ fontSize: 12, lineHeight: 1.55 }}>
+                          <div>
+                            <b>Aadhaar:</b> {inspectData.card.aadhaar} &nbsp;|&nbsp; <b>DOB:</b>{' '}
+                            {inspectData.card.dob}
+                          </div>
+                          <div>
+                            <b>Phone:</b> {inspectData.card.phone} &nbsp;|&nbsp; <b>Land Rows:</b>{' '}
+                            {inspectData.card.land_count || 0}
+                          </div>
+                          <div>
+                            <b>Amount:</b> ₹{inspectData.card.amount_inr} (
+                            {inspectData.card.payment_group}) &nbsp;|&nbsp; <b>Tx:</b>{' '}
+                            {inspectData.card.tx_id}
+                          </div>
+                          <div>
+                            <b>Address:</b> {inspectData.card.address}
+                          </div>
+                        </div>
+                      </>
+                    )
+                  )}
+                </div>
+
+                {inspectData && !inspectLoading && !inspectError && (
+                  <div className="sheet-foot">
+                    <button
+                      className="pdf-btn pdf-card-btn"
+                      type="button"
+                      onClick={() =>
+                        triggerPdfDownload(
+                          `${inspectData.server}/api/admin/card_pdf_direct?session_id=${encodeURIComponent(
+                            inspectData.card.session_id
+                          )}&key=${encodeURIComponent(adminKey)}`
+                        )
+                      }
+                    >
+                      ⬇️ Card PDF
+                    </button>
+                    <button
+                      className="pdf-btn pdf-audit-btn"
+                      type="button"
+                      onClick={() =>
+                        triggerPdfDownload(
+                          `${inspectData.server}/api/admin/card_audit_pdf?session_id=${encodeURIComponent(
+                            inspectData.card.session_id
+                          )}&key=${encodeURIComponent(adminKey)}`
+                        )
+                      }
+                    >
+                      📄 Audit PDF
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
-  );
-}
-
-function CardListRow({ card, onSelect }: { card: CardSummary; onSelect: () => void }) {
-  const isBook = card.health_status === 'BOOK';
-  const isOk = card.health_status === 'OK';
-  const isNoPhoto = card.health_status === 'NO_PHOTO';
-
-  const avatarCls = isOk
-    ? 'bg-emerald-100 text-emerald-800'
-    : isNoPhoto
-      ? 'bg-amber-100 text-amber-800'
-      : isBook
-        ? 'bg-blue-100 text-blue-800'
-        : 'bg-rose-100 text-rose-800';
-
-  const badgeCls = isOk
-    ? 'bg-emerald-100 text-emerald-800'
-    : isNoPhoto
-      ? 'bg-amber-100 text-amber-800'
-      : isBook
-        ? 'bg-blue-100 text-blue-800'
-        : 'bg-rose-100 text-rose-800';
-
-  return (
-    <button
-      onClick={onSelect}
-      disabled={!card.session_id}
-      className="w-full text-left bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-sm hover:border-emerald-300 active:scale-[0.99] transition flex items-center gap-3 disabled:opacity-75"
-    >
-      <div
-        className={`w-10 h-10 rounded-2xl flex items-center justify-center text-xs font-black shrink-0 ${avatarCls}`}
-      >
-        {isBook ? <BookOpen className="w-4 h-4" /> : getInitials(card.farmer_name)}
-      </div>
-
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="text-sm font-extrabold text-slate-900 truncate max-w-[165px] sm:max-w-xs">
-            {card.farmer_name || 'Unknown'}
-          </span>
-          <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${badgeCls}`}>
-            {card.health_status === 'OK'
-              ? 'VALID OK'
-              : card.health_status === 'NO_PHOTO'
-                ? 'NO PHOTO'
-                : card.health_status}
-          </span>
-        </div>
-        <div className="text-[11px] text-slate-500 mt-0.5 truncate">
-          ID: {card.farmer_id} • {card.state_code} • {card.time_ist.slice(11, 16) || '--:--'}
-        </div>
-        {card.issues.length > 0 && !isBook && (
-          <div className="text-[11px] font-semibold text-amber-800 mt-0.5 truncate">
-            {card.issues[0]}
-          </div>
-        )}
-      </div>
-
-      <div className="text-right shrink-0 flex items-center gap-1.5">
-        <div>
-          <div className="text-sm font-black text-slate-900 tabular-nums">
-            ₹{Math.round(card.amount_inr || 0)}
-          </div>
-          <div className="text-[10px] font-semibold text-slate-400">{card.payment_group}</div>
-        </div>
-        {card.session_id && <ChevronRight className="w-4 h-4 text-slate-300" />}
-      </div>
-    </button>
   );
 }
