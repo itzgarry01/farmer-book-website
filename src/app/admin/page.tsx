@@ -98,7 +98,7 @@ interface InspectResponse {
 }
 
 interface ServerHealthState extends BackendNodeConfig {
-  status: 'checking' | 'online' | 'degraded' | 'offline';
+  status: 'checking' | 'online' | 'degraded' | 'offline' | 'sleeping';
   latency: number | null;
   info: {
     status?: string;
@@ -164,7 +164,12 @@ export default function FarmerCardStudioAdminPage() {
   const [bannerErr, setBannerErr] = useState('');
 
   const [serverStates, setServerStates] = useState<ServerHealthState[]>(() =>
-    BACKEND_NODES.map((n) => ({ ...n, status: 'checking', latency: null, info: {} }))
+    BACKEND_NODES.map((n) => ({
+      ...n,
+      status: n.id === 'azure' ? 'checking' : 'sleeping',
+      latency: null,
+      info: {},
+    }))
   );
   const [wakingAll, setWakingAll] = useState(false);
 
@@ -319,8 +324,7 @@ export default function FarmerCardStudioAdminPage() {
       try {
         const { data, server } = await fetchAdminJson(
           `/api/admin/daily_report?date=${encodeURIComponent(dateStr)}&key=${encodeURIComponent(keyOverride)}`,
-          keyOverride,
-          { checkNonEmpty: true }
+          keyOverride
         );
         const rep = data as DailyReportResponse;
         setReport(rep);
@@ -355,8 +359,9 @@ export default function FarmerCardStudioAdminPage() {
 
   const refreshAll = useCallback(async () => {
     if (!adminKey) return;
-    await Promise.all([loadReport(selectedDate, adminKey), pingAllServers()]);
-  }, [adminKey, selectedDate, loadReport, pingAllServers]);
+    // Ultra-lightweight: load cached Azure report & ping Azure only; keep Render asleep until needed!
+    await Promise.all([loadReport(selectedDate, adminKey), pingSingleNode(BACKEND_NODES[0])]);
+  }, [adminKey, selectedDate, loadReport, pingSingleNode]);
 
   // Initial fetch + reload when date changes
   useEffect(() => {
@@ -366,15 +371,15 @@ export default function FarmerCardStudioAdminPage() {
 
   useEffect(() => {
     if (!hydrated || !adminKey) return;
-    pingAllServers();
-  }, [hydrated, adminKey, pingAllServers]);
+    pingSingleNode(BACKEND_NODES[0]);
+  }, [hydrated, adminKey, pingSingleNode]);
 
-  // Auto-resume sync on tab visibility / focus / pageshow
+  // Auto-resume sync on tab visibility / focus / pageshow (60s cooldown, zero Render wakeups)
   useEffect(() => {
     if (!adminKey) return;
     const triggerResume = () => {
-      if (Date.now() - lastAutoTsRef.current > 4000) {
-        refreshAll();
+      if (Date.now() - lastAutoTsRef.current > 60000) {
+        loadReport(selectedDate, adminKey);
       }
     };
     const onVis = () => {
@@ -518,7 +523,7 @@ export default function FarmerCardStudioAdminPage() {
 
   const handleWakeAll = async () => {
     setWakingAll(true);
-    await refreshAll();
+    await Promise.all([loadReport(selectedDate, adminKey), pingAllServers()]);
     setWakingAll(false);
   };
 
@@ -1291,28 +1296,29 @@ export default function FarmerCardStudioAdminPage() {
         }
         .modal-backdrop {
           position: fixed;
-          inset: 0;
-          z-index: 60;
-          background: rgba(45, 35, 30, 0.55);
-          backdrop-filter: blur(4px);
-          display: flex;
-          align-items: flex-end;
-          justify-content: center;
+          top: 0;
+          right: 0;
+          bottom: 0;
+          left: 0;
+          z-index: 9990;
+          background: rgba(28, 22, 18, 0.6);
         }
         .sheet {
+          position: fixed;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          z-index: 9999;
+          margin: 0 auto;
           background: #FDFBF7;
           width: 100%;
           max-width: 580px;
-          max-height: 92vh;
-          border-radius: 34px 34px 0 0;
+          min-height: 240px;
+          max-height: 88%;
+          border-radius: 30px 30px 0 0;
           display: flex;
           flex-direction: column;
           overflow: hidden;
-          animation: slideUp 0.22s ease-out;
-        }
-        @keyframes slideUp {
-          from { transform: translateY(35px); opacity: 0.7; }
-          to { transform: translateY(0); opacity: 1; }
         }
         .sheet-grab { width: 44px; height: 5px; border-radius: 999px; background: #DFD6CD; margin: 10px auto 4px; }
         .sheet-hdr {
@@ -1668,10 +1674,25 @@ export default function FarmerCardStudioAdminPage() {
                   <div className="srv-mini-grid">
                     {serverStates.map((s) => {
                       const cls =
-                        s.status === 'online' ? 'ok' : s.status === 'checking' ? '' : 'bad';
-                      const msTxt = s.latency !== null ? `${s.latency}ms` : s.status;
+                        s.status === 'online'
+                          ? 'ok'
+                          : s.status === 'checking' || s.status === 'sleeping'
+                          ? ''
+                          : 'bad';
+                      const msTxt =
+                        s.latency !== null
+                          ? `${s.latency}ms`
+                          : s.status === 'sleeping'
+                          ? 'Idle'
+                          : s.status;
                       const dot =
-                        s.status === 'online' ? '🟢' : s.status === 'checking' ? '🟡' : '🔴';
+                        s.status === 'online'
+                          ? '🟢'
+                          : s.status === 'checking'
+                          ? '🟡'
+                          : s.status === 'sleeping'
+                          ? '💤'
+                          : '🔴';
                       return (
                         <button
                           key={s.id}
@@ -1689,8 +1710,8 @@ export default function FarmerCardStudioAdminPage() {
                     })}
                   </div>
                   <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--cocoa-muted)', marginTop: 8 }}>
-                    ⚡ Heavy Bulk All-Cards PDFs stay offloaded on <b>Render Backup 2</b> so{' '}
-                    <b>Azure Primary</b> stays fast for customers.
+                    ⚡ Ultra-Light Mode: Reports run on <b>Azure Primary</b> (&lt;200ms). Render
+                    stays asleep with <b>0 load</b> until manually woken or Bulk PDF is tapped!
                   </div>
                 </div>
 
@@ -1877,6 +1898,8 @@ export default function FarmerCardStudioAdminPage() {
                         ? '🟢 Online'
                         : s.status === 'checking'
                         ? '🟡 Checking...'
+                        : s.status === 'sleeping'
+                        ? '💤 Sleep Mode (Saving Render Hours)'
                         : '🔴 Sleeping / Down';
                     const inf = s.info || {};
                     return (
