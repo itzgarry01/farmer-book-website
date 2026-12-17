@@ -158,6 +158,7 @@ export default function FarmerCardStudioAdminPage() {
   const [searchQuery, setSearchQuery] = useState('');
 
   const [report, setReport] = useState<DailyReportResponse | null>(null);
+  const [selectedHour, setSelectedHour] = useState<number | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [syncLabel, setSyncLabel] = useState('Connecting...');
   const [syncState, setSyncState] = useState<'ok' | 'syncing' | 'err'>('syncing');
@@ -365,6 +366,7 @@ export default function FarmerCardStudioAdminPage() {
 
   // Initial fetch + reload when date changes
   useEffect(() => {
+    setSelectedHour(null);
     if (!hydrated || !adminKey) return;
     loadReport(selectedDate, adminKey);
   }, [hydrated, adminKey, selectedDate, loadReport]);
@@ -576,22 +578,47 @@ export default function FarmerCardStudioAdminPage() {
   const cardOnly = Math.max(0, (stats?.total_paid || 0) - (stats?.book_count || 0));
 
   const hourlyBars = useMemo(() => {
-    const buckets = new Array(24).fill(0);
+    const counts = new Array(24).fill(0);
+    const amounts = new Array(24).fill(0);
     cards.forEach((c) => {
       const m = String(c.time_ist || '').match(/\s(\d{2}):/);
       if (m) {
         const h = parseInt(m[1], 10);
-        if (h >= 0 && h < 24) buckets[h]++;
+        if (h >= 0 && h < 24) {
+          counts[h]++;
+          amounts[h] += Number(c.amount_inr || 0);
+        }
       }
     });
-    const slice = buckets.slice(6, 23);
-    const maxB = Math.max(1, ...slice);
-    return slice.map((v, idx) => ({
-      hour: idx + 6,
-      count: v,
-      pct: v > 0 ? Math.max(16, Math.round((v / maxB) * 100)) : 12,
+    const hours = [];
+    for (let h = 6; h <= 23; h++) hours.push(h);
+    const maxB = Math.max(1, ...hours.map((h) => counts[h]));
+    return hours.map((h) => ({
+      hour: h,
+      count: counts[h],
+      amount: Math.round(amounts[h]),
+      pct: counts[h] > 0 ? Math.max(18, Math.round((counts[h] / maxB) * 100)) : 12,
     }));
   }, [cards]);
+
+  const formatHourShort = (h: number) => {
+    const hr = h % 24;
+    if (hr === 0) return '12 AM';
+    if (hr < 12) return `${hr} AM`;
+    if (hr === 12) return '12 PM';
+    return `${hr - 12} PM`;
+  };
+
+  const activeHourInfo = useMemo(() => {
+    if (selectedHour !== null) {
+      return hourlyBars.find((b) => b.hour === selectedHour) || null;
+    }
+    let peak: (typeof hourlyBars)[number] | null = null;
+    for (const b of hourlyBars) {
+      if (b.count > 0 && (!peak || b.count > peak.count)) peak = b;
+    }
+    return peak;
+  }, [hourlyBars, selectedHour]);
 
   const filteredCards = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1101,12 +1128,58 @@ export default function FarmerCardStudioAdminPage() {
           display: flex;
           align-items: flex-end;
           gap: 4px;
-          height: 62px;
+          height: 76px;
           padding-top: 8px;
         }
-        .bar-col { flex: 1; height: 100%; display: flex; align-items: flex-end; }
-        .bar-fill { width: 100%; border-radius: 6px; background: #D1FAE5; transition: height 0.3s; }
+        .bar-col {
+          flex: 1;
+          height: 100%;
+          display: flex;
+          flex-direction: column;
+          justify-content: flex-end;
+          align-items: center;
+          gap: 3px;
+          border: none;
+          background: transparent;
+          padding: 0;
+          cursor: pointer;
+          outline: none;
+        }
+        .bar-cnt {
+          font-size: 9px;
+          font-weight: 900;
+          color: var(--mint-text);
+          line-height: 1;
+        }
+        .bar-fill {
+          width: 100%;
+          border-radius: 6px;
+          background: #D1FAE5;
+          transition: height 0.25s, transform 0.15s, background 0.15s;
+        }
         .bar-fill.has { background: linear-gradient(180deg, #10B981 0%, #34D399 100%); }
+        .bar-col.selected .bar-fill {
+          background: linear-gradient(180deg, #064E3B 0%, #047857 100%);
+          box-shadow: 0 0 0 2px #A7F3D0;
+          transform: scaleY(1.04);
+        }
+        .bar-col.selected .bar-cnt {
+          color: #064E3B;
+          font-size: 10px;
+        }
+        .hour-detail-strip {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          background: #F4FAF6;
+          border: 1px solid #D1FAE5;
+          border-radius: 14px;
+          padding: 8px 12px;
+          margin-bottom: 6px;
+          font-size: 12px;
+          font-weight: 800;
+        }
         .bar-axis {
           display: flex;
           justify-content: space-between;
@@ -1641,26 +1714,54 @@ export default function FarmerCardStudioAdminPage() {
 
                 <div className="cozy-card" style={{ marginTop: 13 }}>
                   <div className="sec-head">
-                    <h2 className="sec-title">📊 Hourly Activity (6 AM – 10 PM IST)</h2>
+                    <h2 className="sec-title">📊 Hourly Activity (6 AM – 11 PM IST)</h2>
                     <span style={{ fontSize: 11, fontWeight: 800, color: 'var(--cocoa-muted)' }}>
-                      Live Curve
+                      Tap any bar
                     </span>
                   </div>
+                  <div className="hour-detail-strip">
+                    {activeHourInfo ? (
+                      <>
+                        <span style={{ color: 'var(--cocoa)' }}>
+                          🕐 {formatHourShort(activeHourInfo.hour)} – {formatHourShort(activeHourInfo.hour + 1)}
+                          {selectedHour === null ? ' (Peak)' : ''}
+                        </span>
+                        <span className="tabular" style={{ color: '#047857', fontWeight: 900 }}>
+                          {activeHourInfo.count} Cards • ₹{activeHourInfo.amount.toLocaleString('en-IN')}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span style={{ color: 'var(--cocoa-muted)' }}>Tap any hour bar below</span>
+                        <span style={{ color: 'var(--cocoa-muted)' }}>0 Cards • ₹0</span>
+                      </>
+                    )}
+                  </div>
                   <div className="bars-wrap">
-                    {hourlyBars.map((b) => (
-                      <div key={b.hour} className="bar-col" title={`${b.hour}:00 — ${b.count}`}>
-                        <div
-                          className={`bar-fill ${b.count > 0 ? 'has' : ''}`}
-                          style={{ height: `${b.pct}%` }}
-                        />
-                      </div>
-                    ))}
+                    {hourlyBars.map((b) => {
+                      const isSel = activeHourInfo?.hour === b.hour;
+                      return (
+                        <button
+                          key={b.hour}
+                          type="button"
+                          className={`bar-col ${isSel ? 'selected' : ''}`}
+                          onClick={() => setSelectedHour(b.hour)}
+                          title={`${formatHourShort(b.hour)} – ${formatHourShort(b.hour + 1)}: ${b.count} Cards • ₹${b.amount}`}
+                        >
+                          {b.count > 0 && <span className="bar-cnt tabular">{b.count}</span>}
+                          <div
+                            className={`bar-fill ${b.count > 0 ? 'has' : ''}`}
+                            style={{ height: `${b.pct}%` }}
+                          />
+                        </button>
+                      );
+                    })}
                   </div>
                   <div className="bar-axis">
                     <span>6 AM</span>
                     <span>12 PM</span>
                     <span>6 PM</span>
-                    <span>10 PM</span>
+                    <span>11 PM</span>
                   </div>
                 </div>
 
