@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getBookById, ALL_BOOKS } from '@/lib/booksCatalog';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,6 +15,7 @@ export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const orderId = searchParams.get('order_id');
+    const queryBookId = searchParams.get('book_id');
 
     if (!orderId) {
       return NextResponse.json({ error: 'Order ID is required' }, { status: 400 });
@@ -35,6 +37,9 @@ export async function GET(req: NextRequest) {
     }
 
     const isPaid = data.order_status === 'PAID';
+    const noteStr = String(data.order_note || '');
+    const matchedFromNote = ALL_BOOKS.find((b) => noteStr.includes(b.id));
+    const resolvedBook = getBookById(queryBookId || data.order_tags?.book_id || matchedFromNote?.id);
 
     return NextResponse.json({
       success: true,
@@ -44,7 +49,12 @@ export async function GET(req: NextRequest) {
       cfOrderId: data.cf_order_id,
       orderAmount: data.order_amount,
       customer: data.customer_details,
-      downloadUrl: '/book/Kisan_Di_Fasal_Guide_Pages_1-40.pdf'
+      bookId: resolvedBook.id,
+      bookTitle: resolvedBook.title,
+      downloadUrl: resolvedBook.downloadUrl,
+      downloadFilename: resolvedBook.downloadFilename,
+      fileSizeLabel: resolvedBook.fileSizeLabel,
+      pagesCount: resolvedBook.pages
     });
   } catch (err: any) {
     console.error('Verify order error:', err);

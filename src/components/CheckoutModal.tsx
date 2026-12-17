@@ -18,13 +18,17 @@ import {
   Loader2
 } from 'lucide-react';
 
+import { DEFAULT_BOOK, BookItem } from '@/lib/booksCatalog';
+
 interface CheckoutModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialOrderData?: any;
+  selectedBook?: BookItem | null;
 }
 
-export default function CheckoutModal({ isOpen, onClose, initialOrderData }: CheckoutModalProps) {
+export default function CheckoutModal({ isOpen, onClose, initialOrderData, selectedBook }: CheckoutModalProps) {
+  const activeBook = selectedBook || DEFAULT_BOOK;
   const [step, setStep] = useState<'form' | 'payment' | 'success'>('form');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -89,7 +93,8 @@ export default function CheckoutModal({ isOpen, onClose, initialOrderData }: Che
           name: name.trim(),
           phone: cleanPhone,
           email: email.trim(),
-          amount: 22
+          amount: 22,
+          bookId: activeBook.id
         })
       });
 
@@ -128,7 +133,7 @@ export default function CheckoutModal({ isOpen, onClose, initialOrderData }: Che
 
   const verifyAndComplete = async (orderId: string) => {
     try {
-      const vRes = await fetch(`/api/verify-order?order_id=${orderId}`);
+      const vRes = await fetch(`/api/verify-order?order_id=${encodeURIComponent(orderId)}&book_id=${encodeURIComponent(activeBook.id)}`);
       const vData = await vRes.json();
       if (vData.isPaid) {
         setOrderData((prev: any) => ({ ...prev, ...vData }));
@@ -140,10 +145,16 @@ export default function CheckoutModal({ isOpen, onClose, initialOrderData }: Che
     }
   };
 
+  const resolvedTitle = orderData?.bookTitle || activeBook.title;
+  const resolvedPages = orderData?.pagesCount || activeBook.pages;
+  const resolvedSize = orderData?.fileSizeLabel || activeBook.fileSizeLabel;
+  const resolvedUrl = orderData?.downloadUrl || activeBook.downloadUrl;
+  const resolvedFilename = orderData?.downloadFilename || activeBook.downloadFilename;
+
   const handleDownload = () => {
     const link = document.createElement('a');
-    link.href = '/book/Kisan_Di_Fasal_Guide_Pages_1-40.pdf';
-    link.download = 'ਕਿਸਾਨ_ਦੀ_ਫਸਲ_ਗਾਈਡ_Kisan_Di_Fasal_Guide.pdf';
+    link.href = resolvedUrl;
+    link.download = resolvedFilename;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -169,10 +180,10 @@ export default function CheckoutModal({ isOpen, onClose, initialOrderData }: Che
             <span>ਸੁਰੱਖਿਅਤ ਡਿਜੀਟਲ ਖਰੀਦ • Cashfree Verified</span>
           </div>
           <h3 className="font-gurmukhi font-black text-xl text-white">
-            ਕਿਸਾਨ ਦੀ ਫਸਲ ਗਾਈਡ (40 ਪੰਨੇ ਸੰਪੂਰਨ ਕਿਤਾਬ)
+            {resolvedTitle}
           </h3>
           <p className="text-xs text-amber-200 font-medium">
-            HD Color PDF • Instant Download • Lifetime Mobile Access
+            {resolvedPages} Pages • HD Color PDF • Instant Download
           </p>
         </div>
 
@@ -324,7 +335,7 @@ export default function CheckoutModal({ isOpen, onClose, initialOrderData }: Che
             {/* Big Download Button */}
             <div className="bg-emerald-50 border-2 border-emerald-300 rounded-2xl p-5 mb-5 shadow-sm">
               <div className="text-xs font-bold text-emerald-900 font-gurmukhi mb-2">
-                ਤੁਹਾਡੀ 40 ਪੰਨਿਆਂ ਦੀ ਰੰਗਦਾਰ ਕਿਤਾਬ ਡਾਊਨਲੋਡ ਲਈ ਤਿਆਰ ਹੈ:
+                ਤੁਹਾਡੀ {resolvedPages} ਪੰਨਿਆਂ ਦੀ ਰੰਗਦਾਰ ਕਿਤਾਬ ({resolvedTitle}) ਡਾਊਨਲੋਡ ਲਈ ਤਿਆਰ ਹੈ:
               </div>
 
               <button
@@ -332,7 +343,7 @@ export default function CheckoutModal({ isOpen, onClose, initialOrderData }: Che
                 className="w-full flex items-center justify-center gap-3 bg-gradient-to-r from-farm-700 to-farm-800 hover:from-farm-800 hover:to-farm-900 text-white font-gurmukhi font-black text-lg py-4 px-6 rounded-xl shadow-xl transition-all active:scale-[0.97] animate-pulse-subtle border-2 border-amber-300"
               >
                 <Download className="w-6 h-6 text-amber-300 animate-bounce" />
-                <span>ਹੁਣੇ PDF ਡਾਊਨਲੋਡ ਕਰੋ (53 MB)</span>
+                <span>ਹੁਣੇ PDF ਡਾਊਨਲੋਡ ਕਰੋ ({resolvedSize})</span>
               </button>
 
               <div className="text-[11px] text-stone-500 font-gurmukhi mt-2">

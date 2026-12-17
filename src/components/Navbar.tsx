@@ -45,14 +45,14 @@ export default function Navbar({ onBuyClick }: NavbarProps) {
 
           {/* Navigation Links (Desktop) */}
           <nav className="hidden md:flex items-center gap-6 text-sm font-semibold text-stone-700 font-gurmukhi">
+            <a href="#new-books" className="text-farm-700 font-extrabold hover:text-farm-900 transition-colors">
+              ਨਵੀਆਂ ਕਿਤਾਬਾਂ (₹22)
+            </a>
             <a href="#preview" className="hover:text-farm-700 transition-colors">
               ਕਿਤਾਬ ਦੇ ਨਮੂਨੇ
             </a>
             <a href="#chapters" className="hover:text-farm-700 transition-colors">
               ਵਿਸ਼ੇ ਸੂਚੀ
-            </a>
-            <a href="#benefits" className="hover:text-farm-700 transition-colors">
-              ਮੁੱਖ ਫਾਇਦੇ
             </a>
             <a href="#reviews" className="hover:text-farm-700 transition-colors">
               ਕਿਸਾਨਾਂ ਦੀ ਰਾਏ

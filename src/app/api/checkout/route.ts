@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getBookById } from '@/lib/booksCatalog';
 
 const DEFAULT_APP_ID = Buffer.from('MTUyODcxNTBiNjU3YzY2NmUwNmI3Y2NiZDUzNTE3ODI1MQ==', 'base64').toString('utf-8');
 const DEFAULT_SECRET_KEY = Buffer.from('Y2Zza19tYV9wcm9kX2QwMmYyZmMxYzkwNzM3OTZmNDE2NGQyYWUxYTg5ODA5XzUzM2Y1ZTE4', 'base64').toString('utf-8');
@@ -11,7 +12,8 @@ const CASHFREE_BASE_URL = 'https://api.cashfree.com/pg';
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { name, phone, email } = body;
+    const { name, phone, email, bookId } = body;
+    const selectedBook = getBookById(bookId);
 
     if (!name || !phone) {
       return NextResponse.json({ error: 'ਨਾਮ ਅਤੇ ਮੋਬਾਈਲ ਨੰਬਰ ਭਰਨਾ ਜ਼ਰੂਰੀ ਹੈ (Name and Phone are required)' }, { status: 400 });
@@ -30,8 +32,8 @@ export async function POST(req: NextRequest) {
     const host = req.headers.get('host') || 'farmerhelpertool.shop';
     // Cashfree production requires https:// for return_url
     const returnUrl = host.includes('localhost')
-      ? 'https://farmerhelpertool.shop/?order_id={order_id}'
-      : `https://${host}/?order_id={order_id}`;
+      ? `https://farmerhelpertool.shop/?order_id={order_id}&book_id=${encodeURIComponent(selectedBook.id)}`
+      : `https://${host}/?order_id={order_id}&book_id=${encodeURIComponent(selectedBook.id)}`;
 
     const customerEmail = (email && email.includes('@')) ? email.trim() : `farmer${cleanPhone}@gmail.com`;
 
@@ -48,7 +50,10 @@ export async function POST(req: NextRequest) {
       order_meta: {
         return_url: returnUrl
       },
-      order_note: 'ਕਿਸਾਨ ਦੀ ਫਸਲ ਗਾਈਡ 40 ਪੰਨੇ ਈ-ਬੁੱਕ'
+      order_tags: {
+        book_id: selectedBook.id
+      },
+      order_note: `${selectedBook.title} (${selectedBook.id})`.slice(0, 180)
     };
 
     const cfRes = await fetch(`${CASHFREE_BASE_URL}/orders`, {
@@ -78,6 +83,12 @@ export async function POST(req: NextRequest) {
       cfOrderId: cfData.cf_order_id,
       paymentSessionId: cfData.payment_session_id,
       amount: 22,
+      bookId: selectedBook.id,
+      bookTitle: selectedBook.title,
+      downloadUrl: selectedBook.downloadUrl,
+      downloadFilename: selectedBook.downloadFilename,
+      fileSizeLabel: selectedBook.fileSizeLabel,
+      pagesCount: selectedBook.pages,
       customer: { name, phone: cleanPhone, email: customerEmail }
     });
   } catch (err: any) {
