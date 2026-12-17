@@ -119,6 +119,19 @@ function getYesterdayIST(): string {
   return new Date(Date.now() + 5.5 * 3600 * 1000 - 86400000).toISOString().slice(0, 10);
 }
 
+function getPrevDateStr(dStr: string): string {
+  try {
+    const dt = new Date(`${dStr}T00:00:00Z`);
+    return new Date(dt.getTime() - 86400000).toISOString().slice(0, 10);
+  } catch {
+    return getYesterdayIST();
+  }
+}
+
+function nowTimeISTHHMMSS(): string {
+  return new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(11, 19);
+}
+
 function nowISTClock(): string {
   try {
     return new Date().toLocaleTimeString('en-IN', {
@@ -158,7 +171,9 @@ export default function FarmerCardStudioAdminPage() {
   const [searchQuery, setSearchQuery] = useState('');
 
   const [report, setReport] = useState<DailyReportResponse | null>(null);
+  const [prevReport, setPrevReport] = useState<DailyReportResponse | null>(null);
   const [selectedHour, setSelectedHour] = useState<number | null>(null);
+  const [hoveredHour, setHoveredHour] = useState<number | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [syncLabel, setSyncLabel] = useState('Connecting...');
   const [syncState, setSyncState] = useState<'ok' | 'syncing' | 'err'>('syncing');
@@ -184,6 +199,7 @@ export default function FarmerCardStudioAdminPage() {
 
   const lastAutoTsRef = useRef(0);
   const liveEventSourceRef = useRef<EventSource | null>(null);
+  const prevCacheRef = useRef<Record<string, DailyReportResponse>>({});
 
   // Hydrate persisted session cleanly on mount + register PWA service worker
   useEffect(() => {
@@ -329,6 +345,21 @@ export default function FarmerCardStudioAdminPage() {
         );
         const rep = data as DailyReportResponse;
         setReport(rep);
+        const prevD = getPrevDateStr(dateStr);
+        if (prevCacheRef.current[prevD]) {
+          setPrevReport(prevCacheRef.current[prevD]);
+        } else {
+          fetchAdminJson(
+            `/api/admin/daily_report?date=${encodeURIComponent(prevD)}&key=${encodeURIComponent(keyOverride)}`,
+            keyOverride
+          )
+            .then(({ data: pData }) => {
+              const pRep = pData as DailyReportResponse;
+              prevCacheRef.current[prevD] = pRep;
+              setPrevReport(pRep);
+            })
+            .catch(() => {});
+        }
         if (rep.ntfy_topic) {
           setNtfyTopic(rep.ntfy_topic);
           try {
@@ -367,6 +398,7 @@ export default function FarmerCardStudioAdminPage() {
   // Initial fetch + reload when date changes
   useEffect(() => {
     setSelectedHour(null);
+    setHoveredHour(null);
     if (!hydrated || !adminKey) return;
     loadReport(selectedDate, adminKey);
   }, [hydrated, adminKey, selectedDate, loadReport]);
@@ -590,16 +622,63 @@ export default function FarmerCardStudioAdminPage() {
         }
       }
     });
+    const yCounts = new Array(24).fill(0);
+    const yAmounts = new Array(24).fill(0);
+    (prevReport?.cards || []).forEach((c) => {
+      const m = String(c.time_ist || '').match(/\s(\d{2}):/);
+      if (m) {
+        const h = parseInt(m[1], 10);
+        if (h >= 0 && h < 24) {
+          yCounts[h]++;
+          yAmounts[h] += Number(c.amount_inr || 0);
+        }
+      }
+    });
     const hours = [];
     for (let h = 6; h <= 23; h++) hours.push(h);
-    const maxB = Math.max(1, ...hours.map((h) => counts[h]));
+    const maxB = Math.max(1, ...hours.map((h) => Math.max(counts[h], yCounts[h])));
     return hours.map((h) => ({
       hour: h,
       count: counts[h],
       amount: Math.round(amounts[h]),
       pct: counts[h] > 0 ? Math.max(18, Math.round((counts[h] / maxB) * 100)) : 12,
+      yCount: yCounts[h],
+      yAmount: Math.round(yAmounts[h]),
+      yPct: yCounts[h] > 0 ? Math.max(14, Math.round((yCounts[h] / maxB) * 100)) : 0,
     }));
-  }, [cards]);
+  }, [cards, prevReport]);
+
+  const paceCompare = useMemo(() => {
+    const isToday = selectedDate === getTodayIST();
+    const cutoff = isToday ? nowTimeISTHHMMSS() : '23:59:59';
+    const curCards = isToday
+      ? cards.filter((c) => String(c.time_ist || '').slice(11, 19) <= cutoff)
+      : cards;
+    const prevCardsAll = prevReport?.cards || [];
+    const prevByNow = prevCardsAll.filter((c) => {
+      const t = String(c.time_ist || '').slice(11, 19);
+      return t && t <= cutoff;
+    });
+    const curCount = curCards.length;
+    const curAmt = Math.round(curCards.reduce((s, c) => s + Number(c.amount_inr || 0), 0));
+    const prevCount = prevByNow.length;
+    const prevAmt = Math.round(prevByNow.reduce((s, c) => s + Number(c.amount_inr || 0), 0));
+    const prevFullCount = prevCardsAll.length;
+    const prevFullAmt = Math.round(prevCardsAll.reduce((s, c) => s + Number(c.amount_inr || 0), 0));
+    return {
+      isToday,
+      cutoffLabel: isToday ? nowISTClock() : 'Full Day',
+      curCount,
+      curAmt,
+      prevCount,
+      prevAmt,
+      prevFullCount,
+      prevFullAmt,
+      diffCount: curCount - prevCount,
+      diffAmt: curAmt - prevAmt,
+      hasPrev: Boolean(prevReport),
+    };
+  }, [cards, prevReport, selectedDate]);
 
   const formatHourShort = (h: number) => {
     const hr = h % 24;
@@ -610,15 +689,16 @@ export default function FarmerCardStudioAdminPage() {
   };
 
   const activeHourInfo = useMemo(() => {
-    if (selectedHour !== null) {
-      return hourlyBars.find((b) => b.hour === selectedHour) || null;
+    const targetH = hoveredHour !== null ? hoveredHour : selectedHour;
+    if (targetH !== null) {
+      return hourlyBars.find((b) => b.hour === targetH) || null;
     }
     let peak: (typeof hourlyBars)[number] | null = null;
     for (const b of hourlyBars) {
       if (b.count > 0 && (!peak || b.count > peak.count)) peak = b;
     }
     return peak;
-  }, [hourlyBars, selectedHour]);
+  }, [hourlyBars, selectedHour, hoveredHour]);
 
   const filteredCards = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1127,11 +1207,13 @@ export default function FarmerCardStudioAdminPage() {
         .bars-wrap {
           display: flex;
           align-items: flex-end;
-          gap: 4px;
-          height: 76px;
-          padding-top: 8px;
+          gap: 3px;
+          height: 84px;
+          padding-top: 18px;
+          overflow: visible;
         }
         .bar-col {
+          position: relative;
           flex: 1;
           height: 100%;
           display: flex;
@@ -1145,6 +1227,14 @@ export default function FarmerCardStudioAdminPage() {
           cursor: pointer;
           outline: none;
         }
+        .bar-pair {
+          width: 100%;
+          height: 100%;
+          display: flex;
+          align-items: flex-end;
+          justify-content: center;
+          gap: 2px;
+        }
         .bar-cnt {
           font-size: 9px;
           font-weight: 900;
@@ -1152,12 +1242,20 @@ export default function FarmerCardStudioAdminPage() {
           line-height: 1;
         }
         .bar-fill {
-          width: 100%;
-          border-radius: 6px;
+          flex: 1;
+          min-width: 5px;
+          border-radius: 5px;
           background: #D1FAE5;
           transition: height 0.25s, transform 0.15s, background 0.15s;
         }
         .bar-fill.has { background: linear-gradient(180deg, #10B981 0%, #34D399 100%); }
+        .bar-fill-yest {
+          width: 34%;
+          min-width: 3px;
+          border-radius: 4px;
+          background: #D6D3D1;
+          transition: height 0.25s;
+        }
         .bar-col.selected .bar-fill {
           background: linear-gradient(180deg, #064E3B 0%, #047857 100%);
           box-shadow: 0 0 0 2px #A7F3D0;
@@ -1167,18 +1265,63 @@ export default function FarmerCardStudioAdminPage() {
           color: #064E3B;
           font-size: 10px;
         }
+        .bar-tooltip {
+          display: none;
+          position: absolute;
+          bottom: calc(100% + 4px);
+          left: 50%;
+          transform: translateX(-50%);
+          background: var(--cocoa);
+          color: #FFFFFF;
+          font-size: 10px;
+          font-weight: 800;
+          padding: 4px 8px;
+          border-radius: 8px;
+          white-space: nowrap;
+          z-index: 25;
+          pointer-events: none;
+          box-shadow: 0 6px 14px rgba(0, 0, 0, 0.18);
+        }
+        @media (hover: hover) {
+          .bar-col:hover .bar-tooltip {
+            display: block;
+          }
+        }
         .hour-detail-strip {
           display: flex;
           align-items: center;
           justify-content: space-between;
-          gap: 8px;
+          flex-wrap: wrap;
+          gap: 6px;
           background: #F4FAF6;
           border: 1px solid #D1FAE5;
           border-radius: 14px;
           padding: 8px 12px;
           margin-bottom: 6px;
-          font-size: 12px;
+          font-size: 11.5px;
           font-weight: 800;
+        }
+        .pace-card {
+          background: #FFFFFF;
+          border-radius: 26px;
+          padding: 14px 16px;
+          box-shadow: var(--shadow-soft);
+          border: var(--border-soft);
+          margin-top: 13px;
+        }
+        .pace-grid {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 10px;
+          margin-top: 9px;
+        }
+        .pace-box {
+          background: #FAF7F2;
+          border-radius: 18px;
+          padding: 10px 12px;
+        }
+        .pace-box.today {
+          background: #EDF9F3;
         }
         .bar-axis {
           display: flex;
@@ -1628,6 +1771,57 @@ export default function FarmerCardStudioAdminPage() {
                   </div>
                 </div>
 
+                <div className="pace-card">
+                  <div className="sec-head" style={{ marginBottom: 4 }}>
+                    <h2 className="sec-title">
+                      ⏱️ {paceCompare.isToday ? `Same-Time Compare (Till ${paceCompare.cutoffLabel})` : 'Day-over-Day Compare'}
+                    </h2>
+                    {paceCompare.hasPrev && (
+                      <span
+                        className="badge tabular"
+                        style={{
+                          background: paceCompare.diffCount >= 0 ? 'var(--mint-bg)' : 'var(--rose-bg)',
+                          color: paceCompare.diffCount >= 0 ? 'var(--mint-text)' : 'var(--rose-text)',
+                          fontSize: 10.5,
+                          padding: '3px 9px',
+                        }}
+                      >
+                        {paceCompare.diffCount >= 0 ? '▲ +' : '▼ '}
+                        {paceCompare.diffCount} Cards ({paceCompare.diffAmt >= 0 ? '+' : ''}₹
+                        {Math.abs(paceCompare.diffAmt).toLocaleString('en-IN')})
+                      </span>
+                    )}
+                  </div>
+                  <div className="pace-grid">
+                    <div className="pace-box today">
+                      <div style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--mint-text)' }}>
+                        {paceCompare.isToday ? `Today (till ${paceCompare.cutoffLabel})` : selectedDate}
+                      </div>
+                      <div className="tabular" style={{ fontSize: 18, fontWeight: 900, color: '#064E3B', marginTop: 2 }}>
+                        {paceCompare.curCount} Cards • ₹{paceCompare.curAmt.toLocaleString('en-IN')}
+                      </div>
+                    </div>
+                    <div className="pace-box">
+                      <div style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--cocoa-muted)' }}>
+                        {paceCompare.isToday
+                          ? `Yesterday (till ${paceCompare.cutoffLabel})`
+                          : `${getPrevDateStr(selectedDate)} (Full)`}
+                      </div>
+                      <div className="tabular" style={{ fontSize: 18, fontWeight: 900, color: 'var(--cocoa)', marginTop: 2 }}>
+                        {paceCompare.hasPrev
+                          ? `${paceCompare.prevCount} Cards • ₹${paceCompare.prevAmt.toLocaleString('en-IN')}`
+                          : 'Loading...'}
+                      </div>
+                      {paceCompare.isToday && paceCompare.hasPrev && (
+                        <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--cocoa-muted)', marginTop: 1 }}>
+                          Yesterday Full Day: {paceCompare.prevFullCount} Cards (₹
+                          {paceCompare.prevFullAmt.toLocaleString('en-IN')})
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
                 <div className="bento-grid" style={{ marginTop: 13 }}>
                   <button
                     className="bento-tile bento-mint"
@@ -1715,8 +1909,8 @@ export default function FarmerCardStudioAdminPage() {
                 <div className="cozy-card" style={{ marginTop: 13 }}>
                   <div className="sec-head">
                     <h2 className="sec-title">📊 Hourly Activity (6 AM – 11 PM IST)</h2>
-                    <span style={{ fontSize: 11, fontWeight: 800, color: 'var(--cocoa-muted)' }}>
-                      Tap any bar
+                    <span style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--cocoa-muted)' }}>
+                      🟢 Today • ⚪ Yest
                     </span>
                   </div>
                   <div className="hour-detail-strip">
@@ -1724,20 +1918,24 @@ export default function FarmerCardStudioAdminPage() {
                       <>
                         <span style={{ color: 'var(--cocoa)' }}>
                           🕐 {formatHourShort(activeHourInfo.hour)} – {formatHourShort(activeHourInfo.hour + 1)}
-                          {selectedHour === null ? ' (Peak)' : ''}
+                          {hoveredHour === null && selectedHour === null ? ' (Peak)' : ''}
                         </span>
                         <span className="tabular" style={{ color: '#047857', fontWeight: 900 }}>
-                          {activeHourInfo.count} Cards • ₹{activeHourInfo.amount.toLocaleString('en-IN')}
+                          Today: {activeHourInfo.count} (₹{activeHourInfo.amount.toLocaleString('en-IN')})
+                          {prevReport ? ` • Yest: ${activeHourInfo.yCount} (₹${activeHourInfo.yAmount.toLocaleString('en-IN')})` : ''}
                         </span>
                       </>
                     ) : (
                       <>
-                        <span style={{ color: 'var(--cocoa-muted)' }}>Tap any hour bar below</span>
+                        <span style={{ color: 'var(--cocoa-muted)' }}>Hover or tap any hour bar below</span>
                         <span style={{ color: 'var(--cocoa-muted)' }}>0 Cards • ₹0</span>
                       </>
                     )}
                   </div>
-                  <div className="bars-wrap">
+                  <div
+                    className="bars-wrap"
+                    onMouseLeave={() => setHoveredHour(null)}
+                  >
                     {hourlyBars.map((b) => {
                       const isSel = activeHourInfo?.hour === b.hour;
                       return (
@@ -1745,14 +1943,23 @@ export default function FarmerCardStudioAdminPage() {
                           key={b.hour}
                           type="button"
                           className={`bar-col ${isSel ? 'selected' : ''}`}
+                          onMouseEnter={() => setHoveredHour(b.hour)}
                           onClick={() => setSelectedHour(b.hour)}
-                          title={`${formatHourShort(b.hour)} – ${formatHourShort(b.hour + 1)}: ${b.count} Cards • ₹${b.amount}`}
                         >
+                          <div className="bar-tooltip tabular">
+                            {formatHourShort(b.hour)}: {b.count} (₹{b.amount})
+                            {prevReport ? ` | Yest: ${b.yCount}` : ''}
+                          </div>
                           {b.count > 0 && <span className="bar-cnt tabular">{b.count}</span>}
-                          <div
-                            className={`bar-fill ${b.count > 0 ? 'has' : ''}`}
-                            style={{ height: `${b.pct}%` }}
-                          />
+                          <div className="bar-pair">
+                            {b.yPct > 0 && (
+                              <div className="bar-fill-yest" style={{ height: `${b.yPct}%` }} />
+                            )}
+                            <div
+                              className={`bar-fill ${b.count > 0 ? 'has' : ''}`}
+                              style={{ height: `${b.pct}%` }}
+                            />
+                          </div>
                         </button>
                       );
                     })}
