@@ -95,6 +95,11 @@ interface InspectResponse {
   card: CardSummary;
   front_image?: string;
   back_image?: string;
+  delivery_mode?: string;
+  delivered_at_ist?: string;
+  delivered_node?: string;
+  download_count?: number;
+  pdf_filename?: string;
 }
 
 interface ServerHealthState extends BackendNodeConfig {
@@ -193,7 +198,17 @@ export default function FarmerCardStudioAdminPage() {
   const [inspectLoading, setInspectLoading] = useState(false);
   const [inspectError, setInspectError] = useState('');
   const [inspectLocalCard, setInspectLocalCard] = useState<CardSummary | null>(null);
-  const [inspectData, setInspectData] = useState<{ card: CardSummary; server: string; front_image?: string; back_image?: string } | null>(null);
+  const [inspectData, setInspectData] = useState<{
+    card: CardSummary;
+    server: string;
+    front_image?: string;
+    back_image?: string;
+    delivery_mode?: string;
+    delivered_at_ist?: string;
+    delivered_node?: string;
+    download_count?: number;
+    pdf_filename?: string;
+  } | null>(null);
 
   const [webNotifsEnabled, setWebNotifsEnabled] = useState(true);
 
@@ -547,6 +562,11 @@ export default function FarmerCardStudioAdminPage() {
         server,
         front_image: parsed.front_image,
         back_image: parsed.back_image,
+        delivery_mode: parsed.delivery_mode,
+        delivered_at_ist: parsed.delivered_at_ist,
+        delivered_node: parsed.delivered_node,
+        download_count: parsed.download_count,
+        pdf_filename: parsed.pdf_filename,
       });
     } catch (e) {
       setInspectError(e instanceof Error ? e.message : 'Timeout');
@@ -2538,37 +2558,106 @@ export default function FarmerCardStudioAdminPage() {
                           </div>
                         </div>
 
+                        <div
+                          style={{
+                            background:
+                              inspectData.delivery_mode === 'EXACT_FARMER_DOWNLOAD'
+                                ? '#EAF7EE'
+                                : '#FFF7E6',
+                            border:
+                              inspectData.delivery_mode === 'EXACT_FARMER_DOWNLOAD'
+                                ? '1px solid #9BD6B0'
+                                : '1px solid #F2D28B',
+                            color:
+                              inspectData.delivery_mode === 'EXACT_FARMER_DOWNLOAD'
+                                ? '#166534'
+                                : '#92400E',
+                            padding: '10px 14px',
+                            borderRadius: 14,
+                            fontSize: 12,
+                            lineHeight: 1.45,
+                            fontWeight: 700,
+                          }}
+                        >
+                          {inspectData.delivery_mode === 'EXACT_FARMER_DOWNLOAD' ? (
+                            <>
+                              <div style={{ fontWeight: 900, marginBottom: 2 }}>
+                                ✅ Exact PDF Delivered to Farmer (Snapshot Locked)
+                              </div>
+                              <div>
+                                Downloaded: {inspectData.delivered_at_ist || '-'} IST &nbsp;|&nbsp;
+                                Node: {inspectData.delivered_node || '-'} &nbsp;|&nbsp;
+                                Downloads: #{inspectData.download_count || 1}
+                              </div>
+                              {inspectData.pdf_filename && (
+                                <div style={{ fontSize: 11, opacity: 0.85, marginTop: 2 }}>
+                                  File: {inspectData.pdf_filename} — exact pages rendered below
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <div style={{ fontWeight: 900, marginBottom: 2 }}>
+                                👁️ Live Preview (No Downloaded Snapshot Saved Yet)
+                              </div>
+                              <div style={{ fontSize: 11, opacity: 0.9 }}>
+                                This order hasn&apos;t downloaded after snapshot logging was enabled. Once downloaded by farmer, the exact PDF pages lock here automatically.
+                              </div>
+                            </>
+                          )}
+                        </div>
+
                         {inspectData.front_image && (
-                          <div>
+                          <div
+                            style={{
+                              background: '#FFFFFF',
+                              border: '1px solid #E2E8F0',
+                              borderRadius: 14,
+                              padding: 10,
+                              boxShadow: '0 4px 12px rgba(15, 23, 42, 0.06)',
+                            }}
+                          >
                             <div
                               style={{
                                 fontSize: 11,
                                 fontWeight: 900,
                                 color: 'var(--cocoa-muted)',
-                                marginBottom: 5,
+                                marginBottom: 6,
+                                display: 'flex',
+                                justifyContent: 'space-between',
                               }}
                             >
-                              FRONT PREVIEW
+                              <span>PAGE 1 OF 2 • FRONT CARD (FARMER PDF FORMAT)</span>
                             </div>
                             {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img className="sheet-img" src={inspectData.front_image} alt="Card Front" />
+                            <img className="sheet-img" src={inspectData.front_image} alt="Card Front PDF Page 1" />
                           </div>
                         )}
 
                         {inspectData.back_image && (
-                          <div>
+                          <div
+                            style={{
+                              background: '#FFFFFF',
+                              border: '1px solid #E2E8F0',
+                              borderRadius: 14,
+                              padding: 10,
+                              boxShadow: '0 4px 12px rgba(15, 23, 42, 0.06)',
+                            }}
+                          >
                             <div
                               style={{
                                 fontSize: 11,
                                 fontWeight: 900,
                                 color: 'var(--cocoa-muted)',
-                                marginBottom: 5,
+                                marginBottom: 6,
+                                display: 'flex',
+                                justifyContent: 'space-between',
                               }}
                             >
-                              BACK PREVIEW
+                              <span>PAGE 2 OF 2 • BACK CARD (FARMER PDF FORMAT)</span>
                             </div>
                             {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img className="sheet-img" src={inspectData.back_image} alt="Card Back" />
+                            <img className="sheet-img" src={inspectData.back_image} alt="Card Back PDF Page 2" />
                           </div>
                         )}
 
@@ -2601,6 +2690,21 @@ export default function FarmerCardStudioAdminPage() {
                       className="pdf-btn pdf-card-btn"
                       type="button"
                       onClick={() =>
+                        window.open(
+                          `${inspectData.server}/api/admin/card_pdf_direct?session_id=${encodeURIComponent(
+                            inspectData.card.session_id
+                          )}&key=${encodeURIComponent(adminKey)}&inline=1`,
+                          '_blank',
+                          'noopener,noreferrer'
+                        )
+                      }
+                    >
+                      👁️ View PDF
+                    </button>
+                    <button
+                      className="pdf-btn pdf-card-btn"
+                      type="button"
+                      onClick={() =>
                         triggerPdfDownload(
                           `${inspectData.server}/api/admin/card_pdf_direct?session_id=${encodeURIComponent(
                             inspectData.card.session_id
@@ -2608,7 +2712,7 @@ export default function FarmerCardStudioAdminPage() {
                         )
                       }
                     >
-                      ⬇️ Card PDF
+                      ⬇️ Farmer PDF
                     </button>
                     <button
                       className="pdf-btn pdf-audit-btn"
