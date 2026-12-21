@@ -310,24 +310,41 @@ export default function FarmerCardStudioAdminPage() {
     setServerStates((prev) =>
       prev.map((s) => (s.id === node.id ? { ...s, status: 'checking' } : s))
     );
-    try {
+    const attemptPing = async (waitMs: number) => {
       const ctrl = new AbortController();
-      const tm = setTimeout(() => ctrl.abort(), 18000);
-      const res = await fetch(`${node.url}/health?_t=${Date.now()}`, {
-        cache: 'no-store',
-        signal: ctrl.signal,
-      });
-      clearTimeout(tm);
-      const ms = Math.round(performance.now() - t0);
-      const info = await res.json().catch(() => ({}));
+      const tm = setTimeout(() => ctrl.abort(), waitMs);
+      try {
+        const res = await fetch(`${node.url}/health?_t=${Date.now()}`, {
+          cache: 'no-store',
+          signal: ctrl.signal,
+        });
+        clearTimeout(tm);
+        const ms = Math.round(performance.now() - t0);
+        const info = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return { res, ms, info };
+      } catch (err) {
+        clearTimeout(tm);
+        throw err;
+      }
+    };
+    try {
+      let out;
+      try {
+        out = await attemptPing(18000);
+      } catch {
+        // Retry once after brief pause before marking offline (handles transient cold wakes/mobile drops)
+        await new Promise((r) => setTimeout(r, 1500));
+        out = await attemptPing(25000);
+      }
       setServerStates((prev) =>
         prev.map((s) =>
           s.id === node.id
             ? {
                 ...node,
-                status: res.ok && info.status === 'online' ? 'online' : 'degraded',
-                latency: ms,
-                info,
+                status: out.res.ok && out.info.status === 'online' ? 'online' : 'degraded',
+                latency: out.ms,
+                info: out.info,
               }
             : s
         )
@@ -356,7 +373,8 @@ export default function FarmerCardStudioAdminPage() {
       try {
         const { data, server } = await fetchAdminJson(
           `/api/admin/daily_report?date=${encodeURIComponent(dateStr)}&key=${encodeURIComponent(keyOverride)}`,
-          keyOverride
+          keyOverride,
+          { timeoutMs: 25000 }
         );
         const rep = data as DailyReportResponse;
         setReport(rep);
