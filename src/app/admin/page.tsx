@@ -150,6 +150,21 @@ function nowISTClock(): string {
   }
 }
 
+interface AndroidBridgeInterface {
+  saveSession?: (phone: string, adminKey: string, ntfyTopic: string) => void;
+  clearCredentials?: () => void;
+  setNotificationsEnabled?: (enabled: boolean) => void;
+  isNotificationsEnabled?: () => boolean;
+  finishRefresh?: () => void;
+  setSwipeEnabled?: (enabled: boolean) => void;
+  downloadPdf?: (url: string, fileName: string) => void;
+}
+
+function getAndroidBridge(): AndroidBridgeInterface | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as { AndroidBridge?: AndroidBridgeInterface }).AndroidBridge;
+}
+
 function initials(name?: string): string {
   const parts = String(name || 'FC')
     .trim()
@@ -228,7 +243,17 @@ export default function FarmerCardStudioAdminPage() {
       if (savedKey) setAdminKey(savedKey);
       if (savedPhone) setPhone(savedPhone);
       if (savedTopic) setNtfyTopic(savedTopic);
-      setWebNotifsEnabled(denied ? false : savedNotif);
+      const bridge = getAndroidBridge();
+      if (bridge) {
+        if (bridge.isNotificationsEnabled) {
+          setWebNotifsEnabled(bridge.isNotificationsEnabled());
+        }
+        if (savedKey && savedTopic && bridge.saveSession) {
+          bridge.saveSession(savedPhone, savedKey, savedTopic);
+        }
+      } else {
+        setWebNotifsEnabled(denied ? false : savedNotif);
+      }
     } catch {
       // Ignore storage failures
     }
@@ -241,6 +266,9 @@ export default function FarmerCardStudioAdminPage() {
   const handleLogout = useCallback(() => {
     try {
       localStorage.removeItem('fc_admin_key');
+    } catch {}
+    try {
+      getAndroidBridge()?.clearCredentials?.();
     } catch {}
     if (liveEventSourceRef.current) {
       try {
@@ -398,6 +426,9 @@ export default function FarmerCardStudioAdminPage() {
           try {
             localStorage.setItem('fc_ntfy_topic', rep.ntfy_topic);
           } catch {}
+          try {
+            getAndroidBridge()?.saveSession?.(phone, keyOverride, rep.ntfy_topic);
+          } catch {}
         }
         lastAutoTsRef.current = Date.now();
         const srvLabel = server.includes('azure')
@@ -417,6 +448,9 @@ export default function FarmerCardStudioAdminPage() {
         setBannerErr(e instanceof Error ? e.message : 'Could not load report');
       } finally {
         setSyncing(false);
+        try {
+          getAndroidBridge()?.finishRefresh?.();
+        } catch {}
       }
     },
     [fetchAdminJson, handleLogout]
@@ -461,6 +495,34 @@ export default function FarmerCardStudioAdminPage() {
       window.removeEventListener('pageshow', triggerResume);
     };
   }, [adminKey, refreshAll]);
+
+  // Native Android WebView bridge handlers (swipe refresh, hardware back, resume sync)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const w = window as unknown as {
+      triggerNativeRefresh?: () => void;
+      triggerAutoResumeSync?: () => void;
+      handleAndroidBack?: () => boolean;
+    };
+    w.triggerNativeRefresh = () => {
+      refreshAll();
+    };
+    w.triggerAutoResumeSync = () => {
+      if (adminKey && Date.now() - lastAutoTsRef.current > 30000) {
+        loadReport(selectedDate, adminKey);
+      }
+    };
+    w.handleAndroidBack = () => {
+      if (inspectOpen) {
+        setInspectOpen(false);
+        return true;
+      }
+      return false;
+    };
+    try {
+      getAndroidBridge()?.setSwipeEnabled?.(!inspectOpen);
+    } catch {}
+  }, [adminKey, selectedDate, inspectOpen, refreshAll, loadReport]);
 
   // Live SSE notifications from ntfy.sh while dashboard is open
   useEffect(() => {
@@ -536,6 +598,9 @@ export default function FarmerCardStudioAdminPage() {
           setPhone(nextPhone);
           setNtfyTopic(nextTopic);
           setAdminKey(data.admin_key);
+          try {
+            getAndroidBridge()?.saveSession?.(nextPhone, data.admin_key, nextTopic);
+          } catch {}
           loggedIn = true;
           break;
         }
@@ -551,6 +616,14 @@ export default function FarmerCardStudioAdminPage() {
   };
 
   const triggerPdfDownload = (url: string) => {
+    const bridge = getAndroidBridge();
+    if (bridge?.downloadPdf) {
+      const ts = new Date().toISOString().slice(0, 10);
+      const isAudit = url.includes('audit');
+      const fileName = isAudit ? `Farmer_Audit_${ts}.pdf` : `Farmer_Card_${ts}.pdf`;
+      bridge.downloadPdf(url, fileName);
+      return;
+    }
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
@@ -614,6 +687,9 @@ export default function FarmerCardStudioAdminPage() {
     setWebNotifsEnabled(next);
     try {
       localStorage.setItem('fc_web_notifs', next ? '1' : '0');
+    } catch {}
+    try {
+      getAndroidBridge()?.setNotificationsEnabled?.(next);
     } catch {}
   };
 
