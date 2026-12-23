@@ -208,6 +208,8 @@ export default function FarmerCardStudioAdminPage() {
     }))
   );
   const [wakingAll, setWakingAll] = useState(false);
+  const [autoKeepAlive, setAutoKeepAlive] = useState(true);
+  const [lastAutoPingTime, setLastAutoPingTime] = useState('');
 
   const [inspectOpen, setInspectOpen] = useState(false);
   const [inspectLoading, setInspectLoading] = useState(false);
@@ -239,10 +241,12 @@ export default function FarmerCardStudioAdminPage() {
       const savedPhone = localStorage.getItem('fc_admin_phone') || '';
       const savedTopic = localStorage.getItem('fc_ntfy_topic') || '';
       const savedNotif = localStorage.getItem('fc_web_notifs') !== '0';
+      const savedAutoPing = localStorage.getItem('fc_auto_ping') !== '0';
       const denied = typeof Notification !== 'undefined' && Notification.permission === 'denied';
       if (savedKey) setAdminKey(savedKey);
       if (savedPhone) setPhone(savedPhone);
       if (savedTopic) setNtfyTopic(savedTopic);
+      setAutoKeepAlive(savedAutoPing);
       const bridge = getAndroidBridge();
       if (bridge) {
         if (bridge.isNotificationsEnabled) {
@@ -472,8 +476,22 @@ export default function FarmerCardStudioAdminPage() {
 
   useEffect(() => {
     if (!hydrated || !adminKey) return;
+    if (autoKeepAlive) {
+      let active = true;
+      const runKeepAlive = async () => {
+        if (!active) return;
+        await pingAllServers();
+        if (active) setLastAutoPingTime(nowISTClock());
+      };
+      runKeepAlive();
+      const iv = setInterval(runKeepAlive, 60000);
+      return () => {
+        active = false;
+        clearInterval(iv);
+      };
+    }
     pingSingleNode(BACKEND_NODES[0]);
-  }, [hydrated, adminKey, pingSingleNode]);
+  }, [hydrated, adminKey, autoKeepAlive, pingAllServers, pingSingleNode]);
 
   // Auto-resume sync on tab visibility / focus / pageshow (60s cooldown, zero Render wakeups)
   useEffect(() => {
@@ -669,7 +687,19 @@ export default function FarmerCardStudioAdminPage() {
   const handleWakeAll = async () => {
     setWakingAll(true);
     await Promise.all([loadReport(selectedDate, adminKey), pingAllServers()]);
+    setLastAutoPingTime(nowISTClock());
     setWakingAll(false);
+  };
+
+  const handleToggleAutoPing = () => {
+    const next = !autoKeepAlive;
+    setAutoKeepAlive(next);
+    try {
+      localStorage.setItem('fc_auto_ping', next ? '1' : '0');
+    } catch {}
+    if (next) {
+      pingAllServers().then(() => setLastAutoPingTime(nowISTClock()));
+    }
   };
 
   const handleToggleNotifs = async () => {
@@ -2089,9 +2119,25 @@ export default function FarmerCardStudioAdminPage() {
                 <div className="cozy-card" style={{ marginTop: 13 }}>
                   <div className="sec-head">
                     <h2 className="sec-title">☁️ Cloud Servers Status</h2>
-                    <button className="sec-link" type="button" onClick={pingAllServers}>
-                      Ping All ↻
-                    </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <button
+                        className="sec-link"
+                        type="button"
+                        onClick={handleToggleAutoPing}
+                        style={{
+                          background: autoKeepAlive ? '#DCFCE7' : '#F1F5F9',
+                          color: autoKeepAlive ? '#166534' : '#475569',
+                          borderRadius: 999,
+                          padding: '3px 9px',
+                          fontSize: 10.5,
+                        }}
+                      >
+                        {autoKeepAlive ? '🟢 Auto 1m: ON' : '⏸️ Auto 1m: OFF'}
+                      </button>
+                      <button className="sec-link" type="button" onClick={pingAllServers}>
+                        Ping All ↻
+                      </button>
+                    </div>
                   </div>
                   <div className="srv-mini-grid">
                     {serverStates.map((s) => {
@@ -2132,8 +2178,9 @@ export default function FarmerCardStudioAdminPage() {
                     })}
                   </div>
                   <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--cocoa-muted)', marginTop: 8 }}>
-                    ⚡ Ultra-Light Mode: Reports run on <b>Azure Primary</b> (&lt;200ms). Render
-                    stays asleep with <b>0 load</b> until manually woken or Bulk PDF is tapped!
+                    {autoKeepAlive
+                      ? `🟢 Auto Keep-Alive ON: Pinging all 3 servers every 1 minute${lastAutoPingTime ? ` • Last ping ${lastAutoPingTime}` : ''}.`
+                      : '⚡ Manual Mode: Reports run on Azure Primary (<200ms). Toggle Auto 1m ON to keep all 3 servers awake.'}
                   </div>
                 </div>
 
@@ -2297,10 +2344,55 @@ export default function FarmerCardStudioAdminPage() {
                   <h2 style={{ margin: 0, fontSize: 17, fontWeight: 900 }}>
                     ☁️ Server Health &amp; Wake Control
                   </h2>
-                  <p style={{ margin: '5px 0 14px', fontSize: 12, fontWeight: 700, color: '#475569' }}>
-                    Heavy Bulk PDFs run strictly on <b>Render Backup 2</b> so Azure customer traffic
-                    never slows down.
+                  <p style={{ margin: '5px 0 12px', fontSize: 12, fontWeight: 700, color: '#475569' }}>
+                    Auto Keep-Alive pings <b>Azure</b>, <b>Render 1</b> &amp; <b>Render 2</b> every
+                    60 seconds so all servers stay online &amp; warm.
                   </p>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      background: autoKeepAlive ? '#ECFDF5' : '#FFFFFF',
+                      border: autoKeepAlive ? '1.5px solid #6EE7B7' : '1.5px solid #CBD5E1',
+                      borderRadius: 16,
+                      padding: '10px 13px',
+                      marginBottom: 11,
+                    }}
+                  >
+                    <div>
+                      <div
+                        style={{
+                          fontSize: 13,
+                          fontWeight: 900,
+                          color: autoKeepAlive ? '#065F46' : '#334155',
+                        }}
+                      >
+                        {autoKeepAlive ? '🟢 Auto-Ping (Every 1 Min): ON' : '⏸️ Auto-Ping (Every 1 Min): OFF'}
+                      </div>
+                      <div style={{ fontSize: 11, fontWeight: 700, color: '#475569', marginTop: 2 }}>
+                        {autoKeepAlive
+                          ? lastAutoPingTime
+                            ? `Last auto-ping: ${lastAutoPingTime} • Next in 60s`
+                            : 'Pinging all 3 servers every 60s...'
+                          : 'Tap ON to automatically keep all 3 servers online'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleAutoPing}
+                      className={autoKeepAlive ? 'pill-btn mint' : 'pill-btn'}
+                      style={{
+                        minWidth: 72,
+                        fontWeight: 900,
+                        background: autoKeepAlive ? '#059669' : '#E2E8F0',
+                        color: autoKeepAlive ? '#FFFFFF' : '#334155',
+                      }}
+                    >
+                      {autoKeepAlive ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
                   <button
                     className="btn-cute-primary"
                     type="button"
@@ -2309,7 +2401,7 @@ export default function FarmerCardStudioAdminPage() {
                   >
                     {wakingAll
                       ? '⚡ Waking & Checking All Servers...'
-                      : '⚡ Wake & Refresh All 3 Backends'}
+                      : '⚡ Wake & Refresh All 3 Backends Now'}
                   </button>
                 </div>
 
